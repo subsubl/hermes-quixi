@@ -16,7 +16,7 @@ QuIXI node:
 - **Tools**: `quixi_status`, `quixi_contacts`, `quixi_send_message`, `quixi_get_messages`,
   `quixi_add_contact`, `quixi_accept_contact`, `quixi_remove_contact`.
 
-Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `<FULL_SHA_PLACEHOLDER>`,
+Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `a8162acf4c2e5c86bd4c04586f98219f7ff57acf`,
 version 0.1.0). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
 built entirely on public Hermes surfaces — no core changes, no overrides.
 
@@ -94,5 +94,4 @@ integration repo, not owned by the QuIXI/Ixian vendor (ixian-platform), so we do
 - Entry fields match `plugin-catalog/README.md` schema; `capabilities:` matches what the
   pinned code registers exactly (7 tools, no hooks/middleware/env requirements — all config is
   optional with safe loopback defaults).
-- `sha` is a placeholder in this draft and will be replaced with the full 40-char commit SHA
-  before submission; future updates will be SHA-bump PRs.
+- `sha` is pinned to commit `a8162acf4c2e5c86bd4c04586f98219f7ff57acf` (v0.1.0); future updates will be SHA-bump PRs.
