@@ -1,0 +1,85 @@
+name: quixi
+label: QuIXI
+kind: platform
+version: "0.1.0"
+description: >
+  Chat with Hermes from the Spixi app and place/receive Spixi VoIP voice
+  calls through your own QuIXI node (Ixian network). Text messages and
+  contact management go over the node's loopback REST API; inbound and
+  outbound Spixi events (chat, contact requests, VoIP call signaling and
+  opus voice media) ride the node's MQTT broker. Voice calls are bridged
+  into Hermes voice: incoming speech is transcribed (STT) and your reply
+  is synthesized (TTS) and streamed back as opus frames — voice output
+  uses an ffmpeg subprocess to decode audio files to 16 kHz PCM.
+
+  Network disclosure: everything stays local by default (REST and MQTT on
+  127.0.0.1); the Ixian/Spixi network itself is only reached by your QuIXI
+  node, never by this plugin. No telemetry, no wallet access, no automatic
+  contact accepting; voice calls auto-answer only for explicitly allowed
+  senders (QUIXI_ALLOWED_USERS / QUIXI_ALLOW_ALL_USERS).
+author: subsubl
+homepage: https://github.com/subsubl/hermes-quixi
+license: MIT
+requires_hermes: ">=1.0.4"
+provides_tools:
+  - quixi_status
+  - quixi_contacts
+  - quixi_send_message
+  - quixi_get_messages
+  - quixi_add_contact
+  - quixi_accept_contact
+  - quixi_remove_contact
+requires_env: []
+optional_env:
+  - name: QUIXI_API_URL
+    description: "Base URL of the local QuIXI node REST API (default http://127.0.0.1:8001)."
+    prompt: "QuIXI REST API URL (default http://127.0.0.1:8001)"
+    password: false
+  - name: QUIXI_API_USER
+    description: "Username for the QuIXI node REST API (created with the node's addApiUser; empty = no auth)."
+    prompt: "QuIXI REST API username (or empty)"
+    password: false
+  - name: QUIXI_API_PASSWORD
+    description: "Password for the QuIXI node REST API (HTTP Basic auth; empty = no auth)."
+    prompt: "QuIXI REST API password (or empty)"
+    password: true
+  - name: QUIXI_MQTT_HOST
+    description: "Host of the MQTT broker the QuIXI node publishes Spixi events to (default 127.0.0.1)."
+    prompt: "MQTT broker host (default 127.0.0.1)"
+    password: false
+  - name: QUIXI_MQTT_PORT
+    description: "Port of the MQTT broker (default 1883)."
+    prompt: "MQTT broker port (default 1883)"
+    password: false
+  - name: QUIXI_ALLOWED_USERS
+    description: "Comma-separated base58 Ixian addresses allowed to chat and to auto-answer VoIP calls (secure default: nobody else is admitted)."
+    prompt: "Allowed Spixi addresses (comma-separated base58)"
+    password: false
+  - name: QUIXI_ALLOW_ALL_USERS
+    description: "Truthy switch to admit ANY Spixi sender (dev only; the allowlist above then stops mattering)."
+    prompt: "Allow all Spixi senders? (true/false)"
+    password: false
+  - name: QUIXI_HOME_CHANNEL
+    description: "Default Spixi address used for cron / notification delivery (deliver=quixi)."
+    prompt: "Home Spixi address (or empty)"
+    password: false
+  - name: QUIXI_VOICE_ENABLED
+    description: "Enable Spixi VoIP voice calls (default true; false = text chat only, calls are rejected)."
+    prompt: "Enable voice calls? (true/false)"
+    password: false
+  - name: QUIXI_VOICE_VAD_THRESHOLD
+    description: "Voice-activity-detection speech threshold, int16 RMS 0-32767 (default 600; raise in noisy rooms)."
+    prompt: "VAD speech threshold (default 600)"
+    password: false
+  - name: QUIXI_VOICE_VAD_SILENCE_MS
+    description: "Milliseconds of silence that end a spoken utterance (default 800)."
+    prompt: "VAD silence duration in ms (default 800)"
+    password: false
+  - name: QUIXI_VOICE_MIN_SPEECH_MS
+    description: "Minimum voiced speech duration in ms for an utterance; shorter blips are discarded (default 300)."
+    prompt: "Minimum speech duration in ms (default 300)"
+    password: false
+  - name: QUIXI_VOICE_MAX_UTTERANCE_S
+    description: "Maximum utterance duration in seconds before Hermes force-finalizes it (default 30)."
+    prompt: "Maximum utterance duration in seconds (default 30)"
+    password: false

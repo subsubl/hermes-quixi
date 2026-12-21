@@ -1,0 +1,19 @@
+[project]
+name = "hermes-quixi"
+version = "0.1.0"
+description = "Hermes Agent platform plugin: Spixi/Ixian chat and VoIP voice calls through a local QuIXI node (REST + MQTT)."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "subsubl" }]
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.28.1,<0.30",
+    "paho-mqtt>=2.1,<3",
+    "opuslib>=3.0.1,<4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[project.urls]
+Homepage = "https://github.com/subsubl/hermes-quixi"

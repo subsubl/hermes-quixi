@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QuIXI architecture — hermes-quixi</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #121a24;
+    --panel2: #0f151d;
+    --border: #223047;
+    --text: #e6edf3;
+    --muted: #92a2b8;
+    --rest: #4dd0e1;   /* cyan  — REST outbound */
+    --mqtt: #ffb74d;   /* amber — MQTT inbound  */
+    --voice: #7ddc8a;  /* green — voice/audio   */
+    --chat: #64b5f6;   /* blue  — chat          */
+    --hermes: #b39ddb; /* violet— Hermes core   */
+    --warn: #ef9a9a;   /* red   — reject/security */
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1600px; height: 1000px; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Inter", "Segoe UI", "DejaVu Sans", system-ui, sans-serif;
+    padding: 30px 34px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 34px;
+    justify-content: center;
+  }
+  header { display: flex; align-items: baseline; gap: 18px; }
+  header h1 { font-size: 30px; font-weight: 700; letter-spacing: .2px; }
+  header .sub { color: var(--muted); font-size: 15px; }
+  .section-label {
+    font-size: 14px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 1.6px; color: var(--muted); margin-bottom: 8px;
+  }
+  .band { display: flex; flex-direction: column; }
+
+  /* ---------- architecture row ---------- */
+  .arch { display: flex; align-items: stretch; gap: 0; }
+  .node {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .node h2 { font-size: 18px; font-weight: 700; }
+  .node .tag {
+    align-self: flex-start; font-size: 11.5px; font-weight: 700;
+    letter-spacing: 1px; text-transform: uppercase;
+    padding: 2px 8px; border-radius: 20px;
+  }
+  .node ul { list-style: none; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+  .node ul b { color: var(--text); font-weight: 600; }
+  .tag.phone  { background: rgba(100,181,246,.15); color: var(--chat); }
+  .tag.net    { background: rgba(146,162,184,.15); color: var(--muted); }
+  .tag.quixi  { background: rgba(255,183,77,.15); color: var(--mqtt); }
+  .tag.hermes { background: rgba(179,157,219,.18); color: var(--hermes); }
+
+  .link {
+    flex: 0 0 130px;
+    display: flex; flex-direction: column; justify-content: center; gap: 26px;
+    padding: 0 4px;
+  }
+  .link.wide { flex: 0 0 190px; gap: 14px; }
+  .arrow { text-align: center; }
+  .arrow .line {
+    height: 2px; margin: 0 8px 4px;
+    background: linear-gradient(90deg, transparent, currentColor 15%, currentColor 85%, transparent);
+    position: relative;
+  }
+  .arrow .line::before, .arrow .line::after {
+    content: ""; position: absolute; top: -4px;
+    border: 5px solid transparent;
+  }
+  .arrow .line::before { left: 4px;  border-right-color: currentColor; }
+  .arrow .line::after  { right: 4px; border-left-color: currentColor; }
+  .arrow .cap { font-size: 12.5px; font-weight: 600; line-height: 1.35; }
+  .arrow .cap small { display: block; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+  .c-rest  { color: var(--rest); }
+  .c-mqtt  { color: var(--mqtt); }
+  .c-chat  { color: var(--chat); }
+  .c-e2e   { color: #8fb4d9; }
+
+  /* ---------- flow rows ---------- */
+  .flow { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .step {
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 13.5px;
+    line-height: 1.35;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    text-align: center;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .step b { font-weight: 700; }
+  .step small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+  .step.voice  { border-color: rgba(125,220,138,.45); background: rgba(125,220,138,.07); }
+  .step.chat   { border-color: rgba(100,181,246,.45); background: rgba(100,181,246,.07); }
+  .step.hermes { border-color: rgba(179,157,219,.5);  background: rgba(179,157,219,.09); }
+  .step.warn   { border-color: rgba(239,154,154,.5);  background: rgba(239,154,154,.08); }
+  .step.rest   { border-color: rgba(77,208,225,.45);  background: rgba(77,208,225,.07); }
+  .step.mqtt   { border-color: rgba(255,183,77,.45);  background: rgba(255,183,77,.07); }
+  .farrow { flex: 0 0 18px; text-align: center; color: var(--muted); font-size: 17px; font-weight: 700; }
+  .num {
+    display: inline-block; min-width: 18px; height: 18px; line-height: 18px;
+    border-radius: 50%; background: rgba(230,237,243,.14); color: var(--text);
+    font-size: 11px; font-weight: 700; text-align: center; margin-right: 5px;
+  }
+  .note {
+    margin-top: 8px; font-size: 12.5px; color: var(--muted); line-height: 1.5;
+  }
+  .note b { color: var(--warn); font-weight: 600; }
+  .note .g { color: var(--voice); font-weight: 600; }
+
+  /* ---------- footer legend ---------- */
+  footer {
+    display: flex; gap: 26px; align-items: center;
+    border-top: 1px solid var(--border); padding-top: 12px;
+    font-size: 12.5px; color: var(--muted);
+  }
+  .key { display: flex; align-items: center; gap: 7px; }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>QuIXI architecture — hermes-quixi plugin</h1>
+  <div class="sub">Spixi phone ⇄ Ixian S2 ⇄ QuIXI node ⇄ Hermes Agent · REST out / MQTT in · no changes to QuIXI or Spixi</div>
+</header>
+
+<!-- ============ 1 · system architecture ============ -->
+<div class="band">
+  <div class="section-label">1 · System architecture</div>
+  <div class="arch">
+
+    <div class="node" style="flex:0 0 250px;">
+      <span class="tag phone">Phone</span>
+      <h2>Spixi app</h2>
+      <ul>
+        <li>chat with your contacts</li>
+        <li>places <b>Voice calls</b> (app id <b>spixi.voip</b>)</li>
+        <li>identity = base58 Ixian address</li>
+      </ul>
+    </div>
+
+    <div class="link">
+      <div class="arrow c-e2e">
+        <div class="line"></div>
+        <div class="cap">E2E<small>end-to-end encrypted (Ixian)</small></div>
+      </div>
+    </div>
+
+    <div class="node" style="flex:0 0 250px;">
+      <span class="tag net">Network</span>
+      <h2>Ixian S2</h2>
+      <ul>
+        <li>post-quantum P2P network</li>
+        <li>Spixi stream messages relayed</li>
+        <li>content encrypted between endpoints</li>
+      </ul>
+    </div>
+
+    <div class="link">
+      <div class="arrow c-e2e">
+        <div class="line"></div>
+        <div class="cap">E2E<small>your node decrypts what it receives</small></div>
+      </div>
+    </div>
+
+    <div class="node" style="flex:1 1 auto;">
+      <span class="tag quixi">Your server</span>
+      <h2>QuIXI node <span style="font-weight:400;color:var(--muted);font-size:14px;">(.NET, testnet/mainnet)</span></h2>
+      <ul>
+        <li><b class="c-rest">REST API :8001</b> — HTTP Basic auth, all outbound calls</li>
+        <li><b class="c-mqtt">MQTT :1883</b> — publishes events: <b>Chat</b>, <b>AppRequest</b>, <b>AppData</b>, AppRequestAccept/Reject, AppEndSession, Nick, FriendStatusUpdate…</li>
+        <li>wallet <b>ixian.wal</b> — never read by the plugin</li>
+      </ul>
+    </div>
+
+    <div class="link wide">
+      <div class="arrow c-rest">
+        <div class="line"></div>
+        <div class="cap">REST → outbound<small>sendChatMessage · sendSpixiMessage (type 21) · contacts · status</small></div>
+      </div>
+      <div class="arrow c-mqtt">
+        <div class="line"></div>
+        <div class="cap">MQTT ← inbound<small>live push events (QoS 0, clean session); offline messages not auto-replayed</small></div>
+      </div>
+    </div>
+
+    <div class="node" style="flex:0 0 330px; border-color: rgba(179,157,219,.45);">
+      <span class="tag hermes">Hermes Agent</span>
+      <h2>quixi plugin <span style="font-weight:400;color:var(--muted);font-size:14px;">(kind: platform)</span></h2>
+      <ul>
+        <li><b>QuixiAdapter</b> (BasePlatformAdapter) — chat + voice bridge</li>
+        <li>Voice: Opus decode ⇄ VAD ⇄ WAV, STT in / TTS out (ffmpeg → 16 kHz PCM)</li>
+        <li><b>Tools</b> (any session): quixi_status, quixi_contacts, quixi_send_message, quixi_get_messages, quixi_add_contact, quixi_accept_contact, quixi_remove_contact</li>
+      </ul>
+    </div>
+
+  </div>
+</div>
+
+<!-- ============ 2 · voice call flow ============ -->
+<div class="band">
+  <div class="section-label">2 · Voice call flow (Spixi VoIP ⇄ Hermes STT/TTS)</div>
+
+  <div class="flow">
+    <div class="step chat"><span class="num">1</span><b>Call placed</b><small>Spixi phone → AppRequest</small></div>
+    <div class="farrow">→</div>
+    <div class="step mqtt"><span class="num">2</span><b>AppRequest (22)</b><small>MQTT · app_id spixi.voip · session GUID + codecs "opus|amrwb"</small></div>
+    <div class="farrow">→</div>
+    <div class="step warn"><span class="num">3</span><b>Policy check</b><small>allowlist + opus codec → Accept (28) else Reject (29)</small></div>
+    <div class="farrow">→</div>
+    <div class="step voice"><span class="num">4</span><b>AppData (21) in</b><small>Opus 20 ms · 16 kHz mono · length-prefixed frames</small></div>
+    <div class="farrow">→</div>
+    <div class="step voice"><span class="num">5</span><b>Decode → VAD</b><small>PCM 640 B/frame · energy RMS utterance detection</small></div>
+    <div class="farrow">→</div>
+    <div class="step voice"><span class="num">6</span><b>WAV → STT</b><small>VOICE event → gateway transcribes</small></div>
+    <div class="farrow">→</div>
+    <div class="step hermes"><span class="num">7</span><b>Hermes agent</b><small>"thinking" — mic frames ignored · 180 s safety reset</small></div>
+  </div>
+
+  <div class="flow" style="margin-top:10px;">
+    <div class="step hermes"><span class="num">8</span><b>Agent reply</b><small>text + spoken answer</small></div>
+    <div class="farrow">→</div>
+    <div class="step hermes"><span class="num">9</span><b>TTS</b><small>voice.auto_tts: true or /voice on</small></div>
+    <div class="farrow">→</div>
+    <div class="step voice"><span class="num">10</span><b>ffmpeg → PCM</b><small>16 kHz mono s16le subprocess</small></div>
+    <div class="farrow">→</div>
+    <div class="step voice"><span class="num">11</span><b>Opus encode</b><small>320-sample frames, paced 20 ms</small></div>
+    <div class="farrow">→</div>
+    <div class="step rest"><span class="num">12</span><b>AppData (21) out</b><small>REST /sendSpixiMessage · type 21</small></div>
+    <div class="farrow">→</div>
+    <div class="step chat"><span class="num">13</span><b>Spoken back</b><small>heard in the Spixi call · text transcript also sent to chat</small></div>
+    <div class="farrow" style="opacity:0;">→</div>
+    <div class="step warn" style="flex:0 0 210px;"><b>Hangup</b><small>appEndSession (31), either side — call state + timers torn down</small></div>
+  </div>
+
+  <div class="note">
+    <b>Secure by default:</b> calls auto-answer only if <span class="g">QUIXI_VOICE_ENABLED</span> and sender is in <span class="g">QUIXI_ALLOWED_USERS</span> (or QUIXI_ALLOW_ALL_USERS); otherwise explicit reject + log. One active call per peer; no barge-in while thinking.
+  </div>
+</div>
+
+<!-- ============ 3 · chat flow ============ -->
+<div class="band">
+  <div class="section-label">3 · Text chat flow</div>
+  <div class="flow">
+    <div class="step chat"><b>Spixi chat message</b><small>typed on the phone</small></div>
+    <div class="farrow">→</div>
+    <div class="step mqtt"><b>MQTT topic Chat</b><small>SpixiMessage type 0 · data.data = UTF-8 text</small></div>
+    <div class="farrow">→</div>
+    <div class="step hermes"><b>MessageEvent (TEXT)</b><small>allowlist filter → handle_message → Hermes turn</small></div>
+    <div class="farrow">→</div>
+    <div class="step hermes"><b>Hermes agent</b><small>reply generated</small></div>
+    <div class="farrow">→</div>
+    <div class="step rest"><b>REST /sendChatMessage</b><small>outbound is always REST (QuIXI publishes only)</small></div>
+    <div class="farrow">→</div>
+    <div class="step chat"><b>Reply in Spixi chat</b><small>live events; quixi_get_messages tool for history</small></div>
+  </div>
+</div>
+
+<footer>
+  <div class="key"><div class="swatch" style="background:var(--chat);"></div>Spixi / chat</div>
+  <div class="key"><div class="swatch" style="background:var(--mqtt);"></div>MQTT inbound (QuIXI publishes)</div>
+  <div class="key"><div class="swatch" style="background:var(--rest);"></div>REST outbound (plugin calls)</div>
+  <div class="key"><div class="swatch" style="background:var(--voice);"></div>Voice / audio pipeline</div>
+  <div class="key"><div class="swatch" style="background:var(--hermes);"></div>Hermes internals</div>
+  <div class="key"><div class="swatch" style="background:var(--warn);"></div>Security / reject path</div>
+  <div style="margin-left:auto;">hermes-quixi v0.1 · docs/assets/quixi-architecture</div>
+</footer>
+
+</body>
+</html>

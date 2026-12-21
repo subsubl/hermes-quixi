@@ -1,0 +1,26 @@
+# Draft plugin-catalog entry for NousResearch/hermes-agent.
+# Copy to plugin-catalog/quixi.yaml in your fork of NousResearch/hermes-agent
+# and replace sha with the full 40-char commit SHA of the release pin.
+name: quixi
+repo: https://github.com/subsubl/hermes-quixi
+sha: "<FULL_SHA_PLACEHOLDER>"
+description: "Chat with Hermes from the Spixi app and manage Spixi contacts over the Ixian network via your own QuIXI node (loopback REST + MQTT only; no telemetry; wallet never read)."
+maintainer: subsubl
+tier: community
+category: platform
+requires_hermes: ">=1.0.4"
+version: "0.1.0"
+docs_url: "https://github.com/subsubl/hermes-quixi"
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - quixi_status
+    - quixi_contacts
+    - quixi_send_message
+    - quixi_get_messages
+    - quixi_add_contact
+    - quixi_accept_contact
+    - quixi_remove_contact
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
