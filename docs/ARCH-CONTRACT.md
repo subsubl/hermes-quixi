@@ -250,7 +250,7 @@ FileFullyReceived`.
   and imports no adapter code — clean error JSON when no adapter is connected):
   `PREPARING → HEADER_SENT → (ACCEPTED) → SENDING → DONE | FAILED | TIMED_OUT | CANCELLED`.
   Header carries sanitized basename, uint64 size, preview_len=0, packetSize =
-  `QUIXI_FILE_PACKET_SIZE` (default 16384 — hex-URL-safe ≈33 KB query; clamp 4096..102400),
+  `QUIXI_FILE_PACKET_SIZE` (default 102400 — Spixi's fixed packet size; clamp 4096..102400; large packets use JSON-RPC POST),
   channel. Peer accept awaited up to `QUIXI_FILE_ACCEPT_TIMEOUT_S` (120); the protocol has no
   wire-level reject, so a vanished peer surfaces as accept timeout. Sending serves reactive
   sequential pulls via seek+read (never unbounded prefetch). Completion is belt-and-braces:

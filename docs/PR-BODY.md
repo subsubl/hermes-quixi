@@ -1,4 +1,4 @@
-# PR: plugin-catalog: add quixi v0.2.1 (Spixi/Ixian chat + voice + files via QuIXI)
+# PR: plugin-catalog: add quixi v0.2.2 (Spixi/Ixian chat + voice + files via QuIXI)
 
 ## What this PR does
 
@@ -30,7 +30,7 @@ QuIXI node:
   `quixi_send_chat_stream`, `quixi_avatar`, `quixi_message_events`.
 
 Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `f19cd81b58011b1963e64f4d125bff482f325879`,
-version 0.2.1, release tag `v0.2.1`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
+version 0.2.2, release tag `v0.2.2`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
 built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Hermes surfaces used
@@ -83,8 +83,8 @@ built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Verification
 
-Results below were re-run on 2026-12-22 against the v0.2.1 checkout (v0.1 hardening slices +
-v0.2 features; 0.2.1 live-gateway fixes). Test fixtures and the mock
+Results below were re-run on 2026-12-22 against the v0.2.2 checkout (v0.1 hardening slices +
+v0.2 features; 0.2.1 live-gateway fixes + 0.2.2 Spixi packet-size/JSON-RPC POST fix). Test fixtures and the mock
 QuIXI node are vendored in-repo (`tests/fixtures/`, `tests/mock_quixi.py`) with portable,
 `__file__`-relative paths, so a fresh clone plus a Hermes core checkout reproduces
 everything except the live-node smoke. Full command outputs: `docs/VERIFICATION.md`.

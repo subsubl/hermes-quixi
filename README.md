@@ -24,6 +24,11 @@ connects through Hermes' happy-eyeballs socket wrapper; inbound events use an em
 (Hermes' native session admission rejects custom metadata keys); successful inbound chats send
 automatic `msgRead` receipts (type 8).
 
+**v0.2.2 (Spixi file transfer):** outbound packets default to Spixi's fixed 102400 bytes
+(`QUIXI_FILE_PACKET_SIZE`), and large `sendSpixiMessage` payloads use QuIXI's JSON-RPC POST
+endpoint at `/` so the ~205 KB hex fileData never hits URL-length limits. Confirmed live with
+a Spixi phone (portrait 90 KiB reached 100%).
+
 ![QuIXI architecture](docs/assets/quixi-architecture.png)
 
 ## Architecture
@@ -121,7 +126,7 @@ the profile's `config.extra` key is the fallback; otherwise the default below ap
 | `QUIXI_FILES_NOTIFY_OFFERS` | `true` | Emit a chat notification for inbound file offers / policy declines. |
 | `QUIXI_MAX_INBOUND_FILE_MB` | `25` | Maximum accepted inbound file size in MiB (clamped 1–100). |
 | `QUIXI_MAX_OUTBOUND_FILE_MB` | `25` | Maximum outbound file size in MiB (clamped 1–100). |
-| `QUIXI_FILE_PACKET_SIZE` | `16384` | Outbound file packet size in bytes (clamped 4096–102400). 16 KiB keeps the hex-encoded REST URL small (~33 KB). |
+| `QUIXI_FILE_PACKET_SIZE` | `102400` | Outbound file packet size in bytes (clamped 4096–102400). Spixi phone receivers ignore the header's packetSize and use a fixed 102400 B; large packets are sent via QuIXI JSON-RPC POST to avoid URL limits. |
 | `QUIXI_FILE_ACCEPT_TIMEOUT_S` | `120` | Seconds to wait for a peer to accept an outbound offer (clamped 1–86400). |
 | `QUIXI_FILE_TRANSFER_TIMEOUT_S` | `1800` | Overall per-transfer deadline in seconds (clamped 30–86400). |
 | `QUIXI_FILE_STALL_TIMEOUT_S` | `60` | Seconds without progress before an inbound transfer re-requests the stalled packet; max 5 retries (clamped 5–3600). |
@@ -322,8 +327,10 @@ the agent can read them directly. Received files are inert data — never execut
 
 - Size gates: 25 MiB max per file in each direction (`QUIXI_MAX_INBOUND_FILE_MB` /
   `QUIXI_MAX_OUTBOUND_FILE_MB`, clamped 1–100).
-- Outbound packets: 16384 B (`QUIXI_FILE_PACKET_SIZE`, clamped 4096–102400) — small enough
-  that the hex-encoded REST URL stays around ~33 KB. Declared peer packet sizes are
+- Outbound packets: 102400 B (`QUIXI_FILE_PACKET_SIZE`, clamped 4096–102400) — matches
+  Spixi's fixed `Config.packetDataSize` (102400 B) which its phone receiver assumes; large
+  `fileData` payloads go via QuIXI JSON-RPC POST (`/` with method `sendSpixiMessage`) so the
+  ~205 KB hex payload never hits URL-length limits. Declared peer packet sizes are
   sanity-capped at 1 MiB.
 - Timeouts: accept 120 s (`QUIXI_FILE_ACCEPT_TIMEOUT_S`), overall 1800 s
   (`QUIXI_FILE_TRANSFER_TIMEOUT_S`), inbound stall re-request after 60 s

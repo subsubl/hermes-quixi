@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_API_URL = "http://127.0.0.1:8001"
 DEFAULT_TIMEOUT = 15.0
+# /sendSpixiMessage is GET-only in older docs, but QuIXI's GenericAPIServer accepts a
+# JSON-RPC POST body at "/" (method + params) with no URL length limit. Large fileData
+# packets (Spixi's fixed 102400-byte packet size → ~205 KB hex) MUST use POST; small
+# messages stay on the documented GET query form (keeps mocks/old nodes compatible).
+POST_SPIXI_DATA_THRESHOLD = 8192
 
 
 class QuixiRestError(RuntimeError):
@@ -77,6 +82,39 @@ class QuixiRestClient:
             body = response.json()
         except Exception as exc:
             raise QuixiRestError(f"QuIXI REST returned a non-JSON body for {path}: {exc}") from exc
+        if isinstance(body, dict) and body.get("error"):
+            error = body["error"]
+            if isinstance(error, dict):
+                raise QuixiRestError(str(error.get("message") or error), code=error.get("code"))
+            raise QuixiRestError(str(error))
+        return body.get("result") if isinstance(body, dict) else body
+
+    async def _post_rpc(self, method: str, params: dict) -> Any:
+        """JSON-RPC POST to QuIXI's root endpoint (GenericAPIServer body parsing).
+
+        Used for large ``/sendSpixiMessage`` payloads that cannot fit a URL query
+        (Spixi fileData at 102400 bytes → 204800 hex chars). Params are strings,
+        matching the query-string types QuIXI's handlers cast from.
+        """
+        client = self._ensure_client()
+        try:
+            response = await client.post(
+                f"{self.api_url}/",
+                json={"jsonrpc": "2.0", "id": 1, "method": method,
+                      "params": {k: str(v) for k, v in params.items()}},
+            )
+        except Exception as exc:
+            raise QuixiRestError(f"QuIXI REST POST {method} failed: {exc}") from exc
+        if response.status_code == 401:
+            raise QuixiRestError(
+                "QuIXI REST API returned HTTP 401 — check QUIXI_API_USER / QUIXI_API_PASSWORD"
+            )
+        if response.status_code >= 400:
+            raise QuixiRestError(f"QuIXI REST API returned HTTP {response.status_code} for {method}")
+        try:
+            body = response.json()
+        except Exception as exc:
+            raise QuixiRestError(f"QuIXI REST returned a non-JSON body for {method}: {exc}") from exc
         if isinstance(body, dict) and body.get("error"):
             error = body["error"]
             if isinstance(error, dict):
@@ -171,4 +209,6 @@ class QuixiRestClient:
             "sendPushNotification": bool_param(send_push),
             "removeAfterSending": bool_param(remove_after),
         }
+        if len(data) > POST_SPIXI_DATA_THRESHOLD:
+            return await self._post_rpc("sendSpixiMessage", params)
         return await self._get("/sendSpixiMessage", **params)

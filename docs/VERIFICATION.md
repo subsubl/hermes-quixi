@@ -657,3 +657,23 @@ Found while bringing the plugin up against a real mainnet QuIXI node and Spixi (
 Verification at release: `pytest -q` → **298 passed**; `scripts/verify_mock_e2e.py` →
 **22/22**; `scripts/verify_v02_e2e.py` → **37/37**; version `0.2.1` in `plugin.yaml` /
 `pyproject.toml` / `docs/CATALOG-ENTRY.yaml`; release tag `v0.2.1`.
+
+## v0.2.2 — Spixi file transfer packet-size + JSON-RPC POST fix (2026-12-22)
+
+Found live when a 90 KiB outbound portrait stuck at 0% after peer acceptance:
+
+1. **Spixi phone ignores the fileHeader `packetSize`.** Its `SingleChatPage` builds the
+   incoming `FileTransfer` from defaults (`Config.packetDataSize = 102400`), so the plugin's
+   16384-byte first packet made `receiveFileData` fail internally (it tries to write 102400
+   bytes from a 16384-byte buffer) and the transfer stayed at 0%. Default
+   `QUIXI_FILE_PACKET_SIZE` is now **102400** (clamp unchanged 4096–102400).
+2. **Large packets no longer ride a URL query.** 102400-byte data is ~205 KB hex; QuIXI's
+   `/sendSpixiMessage` GET cannot carry that through httpx's URL limits. QuIXI's
+   `GenericAPIServer` accepts a JSON-RPC POST body at `/` (`method` + string `params`);
+   `QuixiRestClient.send_spixi_message` now uses POST for payloads > 8192 bytes and GET for
+   smaller control messages. Verified against live mainnet QuIXI: 102400-byte POST to an
+   online peer → HTTP 200; live Spixi portrait transfer completed 100%.
+
+Gates at release: `pytest -q` → **298 passed**; `verify_mock_e2e.py` → **22/22**;
+`verify_v02_e2e.py` → **37/37**; version `0.2.2` in `plugin.yaml` / `pyproject.toml` /
+`docs/CATALOG-ENTRY.yaml`; release tag `v0.2.2`.

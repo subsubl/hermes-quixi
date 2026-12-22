@@ -1,7 +1,7 @@
 name: quixi
 label: QuIXI
 kind: platform
-version: "0.2.1"
+version: "0.2.2"
 description: >
   Chat with Hermes from the Spixi app and place/receive Spixi VoIP voice
   calls through your own QuIXI node (Ixian network). Text messages and
@@ -132,8 +132,8 @@ optional_env:
     prompt: "Max outbound file size in MiB (default 25)"
     password: false
   - name: QUIXI_FILE_PACKET_SIZE
-    description: "Outbound file packet size in bytes (default 16384 — hex-URL-safe after doubling; clamp 4096..102400)."
-    prompt: "File packet size in bytes (default 16384)"
+    description: "Outbound file packet size in bytes (default 102400 — Spixi's fixed packet size; clamp 4096..102400; large packets use QuIXI JSON-RPC POST)."
+    prompt: "File packet size in bytes (default 102400)"
     password: false
   - name: QUIXI_FILE_ACCEPT_TIMEOUT_S
     description: "Seconds to wait for a peer to accept an outbound file offer before failing (default 120)."
