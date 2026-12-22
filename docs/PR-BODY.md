@@ -29,8 +29,8 @@ QuIXI node:
   `quixi_react`, `quixi_delete_message`, `quixi_send_typing`, `quixi_mark_read`,
   `quixi_send_chat_stream`, `quixi_avatar`, `quixi_message_events`.
 
-Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `b4feab46b77228218cf889114f0108b720635110`,
-version 0.2.3, release tag `v0.2.3`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
+Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `e90e55b0260a71a42a88021afbae349b92fa5933`,
+version 0.2.4, release tag `v0.2.4`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
 built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Hermes surfaces used
@@ -153,5 +153,5 @@ integration repo, not owned by the QuIXI/Ixian vendor (ixian-platform), so we do
 - Entry fields match `plugin-catalog/README.md` schema; `capabilities:` matches what the
   pinned code registers exactly (18 tools, no hooks/middleware/env requirements — all config is
   optional with safe loopback defaults).
-- `sha` points at the v0.2.3 voice-call fix release commit
-  `b4feab46b77228218cf889114f0108b720635110`; future updates are SHA-bump PRs.
+- `sha` points at the v0.2.4 call-greeting release commit
+  `e90e55b0260a71a42a88021afbae349b92fa5933`; future updates are SHA-bump PRs.
