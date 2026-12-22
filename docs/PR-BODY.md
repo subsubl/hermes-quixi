@@ -1,4 +1,4 @@
-# PR: plugin-catalog: add quixi v0.2.0 (Spixi/Ixian chat + voice + files via QuIXI)
+# PR: plugin-catalog: add quixi v0.2.1 (Spixi/Ixian chat + voice + files via QuIXI)
 
 ## What this PR does
 
@@ -30,7 +30,7 @@ QuIXI node:
   `quixi_send_chat_stream`, `quixi_avatar`, `quixi_message_events`.
 
 Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `626baf952f5f46ec6ee8d06d9c23c0a1b6e52498`,
-version 0.2.0). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
+version 0.2.1, release tag `v0.2.1`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
 built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Hermes surfaces used
@@ -83,8 +83,8 @@ built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Verification
 
-Results below were re-run on 2026-12-22 against the v0.2.0 checkout (v0.1 hardening slices +
-v0.2 features; slices 1–3 uncommitted at verification time). Test fixtures and the mock
+Results below were re-run on 2026-12-22 against the v0.2.1 checkout (v0.1 hardening slices +
+v0.2 features; 0.2.1 live-gateway fixes). Test fixtures and the mock
 QuIXI node are vendored in-repo (`tests/fixtures/`, `tests/mock_quixi.py`) with portable,
 `__file__`-relative paths, so a fresh clone plus a Hermes core checkout reproduces
 everything except the live-node smoke. Full command outputs: `docs/VERIFICATION.md`.
@@ -151,5 +151,6 @@ integration repo, not owned by the QuIXI/Ixian vendor (ixian-platform), so we do
 - Entry fields match `plugin-catalog/README.md` schema; `capabilities:` matches what the
   pinned code registers exactly (18 tools, no hooks/middleware/env requirements — all config is
   optional with safe loopback defaults).
-- `sha` points at the v0.2.0 release commit `626baf952f5f46ec6ee8d06d9c23c0a1b6e52498`;
-  future updates are SHA-bump PRs.
+- `sha` points at the v0.2.0 code commit `626baf952f5f46ec6ee8d06d9c23c0a1b6e52498`;
+  v0.2.1 is the live-gateway compatibility release (see `docs/VERIFICATION.md`).
+  Future updates are SHA-bump PRs.

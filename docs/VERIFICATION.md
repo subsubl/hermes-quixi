@@ -637,3 +637,23 @@ v0.2.0 verification section above remain open for his disposition (thinking-
 state persistence `adapter.py:1254-1260`, packet-size clamp `config.py:70-71`,
 ChatStream null-id truncation edge, group_frames cap-vs-min-bytes interaction
 — decision recorded as LEAVE AS-IS in `streaming_tts.py:66-76` docstring).
+
+## v0.2.1 — live-gateway compatibility fixes (2026-12-22)
+
+Found while bringing the plugin up against a real mainnet QuIXI node and Spixi (mainnet):
+
+1. **paho MQTT never connected in the Hermes gateway.** Hermes wraps
+   `socket.create_connection` with a happy-eyeballs racer that rejects paho's default
+   `bind_address=""` source tuple (`gaierror`). `QuixiAdapter.connect()` now passes
+   `bind_address="0.0.0.0"`, which works under both stock sockets and the Hermes wrapper;
+   confirmed live (`quixi: MQTT subscribed to 31 topics`).
+2. **Native session admission refused inbound events (`invalid_params (metadata)`).**
+   Hermes' closed metadata contract rejects custom metadata keys for non-WhatsApp
+   platforms. All inbound `MessageEvent`s now carry `metadata={}`; custom hints live in
+   `raw_message` (tests/E2E updated accordingly).
+3. **Automatic read receipts.** Successful inbound chats now send `msgRead` (type 8) for
+   the received message id, best-effort, so Spixi shows the read tick.
+
+Verification at release: `pytest -q` → **298 passed**; `scripts/verify_mock_e2e.py` →
+**22/22**; `scripts/verify_v02_e2e.py` → **37/37**; version `0.2.1` in `plugin.yaml` /
+`pyproject.toml` / `docs/CATALOG-ENTRY.yaml`; release tag `v0.2.1`.

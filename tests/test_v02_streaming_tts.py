@@ -528,8 +528,7 @@ def test_interrupting_utterance_dispatched_as_barge_in_voice_event():
         voice_events = [e for e in ad.events if e.message_type == qa.MessageType.VOICE]
         assert len(voice_events) == 1
         ev = voice_events[0]
-        assert ev.metadata.get("quixi_barge_in") is True   # §B.3 annotation
-        assert ev.metadata.get("quixi_voice_call") is True
+        assert ev.metadata == {}
         assert ev.media_urls and ev.media_urls[0].endswith(".wav")
         # annotation consumed exactly once (§B.3)
         assert call.barge_in_next is False
@@ -546,7 +545,7 @@ def test_interrupting_utterance_dispatched_as_barge_in_voice_event():
         await asyncio.wait_for(call.thinking_task, timeout=20)
         voice_events = [e for e in ad.events if e.message_type == qa.MessageType.VOICE]
         assert len(voice_events) == 2
-        assert "quixi_barge_in" not in voice_events[1].metadata
+        assert voice_events[1].metadata == {}
 
     asyncio.run(run())
 

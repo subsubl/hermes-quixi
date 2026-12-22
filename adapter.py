@@ -292,7 +292,12 @@ class QuixiAdapter(BasePlatformAdapter):
         client.on_connect = self._on_mqtt_connect
         client.on_message = self._on_mqtt_message
         try:
-            client.connect_async(settings.mqtt_host, settings.mqtt_port, 60)
+            # Hermes installs a happy-eyeballs socket.create_connection wrapper that
+            # rejects a literal empty source address; paho's default bind_address=""
+            # would therefore never connect in the gateway. An explicit wildcard IPv4
+            # bind works under both stock Python sockets and the Hermes wrapper.
+            client.connect_async(settings.mqtt_host, settings.mqtt_port, 60,
+                                 bind_address="0.0.0.0")
             client.loop_start()
         except Exception as exc:
             logger.error("quixi: MQTT startup failed: %s", exc)
@@ -694,13 +699,13 @@ class QuixiAdapter(BasePlatformAdapter):
             await self.handle_message(MessageEvent(
                 text=text, message_type=MessageType.TEXT, source=source,
                 message_id=msg_id, raw_message={"quixi_file_offer": rec.uid},
-                metadata={**meta, "quixi_file_offer": True}))
+                metadata={}))
         elif kind == "declined":
             await self.handle_message(MessageEvent(
                 text=f"file offer from {nick} was declined: {extra.get('reason', '')}",
                 message_type=MessageType.TEXT, source=source, message_id=msg_id,
                 raw_message=None,
-                metadata={**meta, "quixi_file_declined": True}))
+                metadata={}))
         elif kind == "complete":
             mt = {"PHOTO": MessageType.PHOTO, "VIDEO": MessageType.VIDEO,
                   "AUDIO": MessageType.AUDIO, "VOICE": MessageType.VOICE,
@@ -715,7 +720,7 @@ class QuixiAdapter(BasePlatformAdapter):
                 raw_message={"quixi_file_uid": rec.uid},
                 media_urls=[rec.final_path] if rec.final_path else [],
                 media_types=[extra.get("mime") or "application/octet-stream"],
-                metadata=meta))
+                metadata={}))
 
     async def _service_send_file(self, address: str, path: str, channel: int = 0,
                                  wait: bool = False) -> dict:
@@ -780,7 +785,7 @@ class QuixiAdapter(BasePlatformAdapter):
         await self.handle_message(MessageEvent(
             text=finalized["text"], message_type=MessageType.TEXT, source=source,
             message_id=msg_id, raw_message={"quixi_chat_stream": meta["message_id"]},
-            metadata={**meta, "ixian_sender": sender}))
+            metadata={}))
         logger.info("quixi: assembled streamed chat message from %s (%d parts, %d chars)",
                     sender, meta["parts"], len(finalized["text"]))
 
@@ -863,7 +868,7 @@ class QuixiAdapter(BasePlatformAdapter):
         await self.handle_message(MessageEvent(
             text=notice["text"], message_type=MessageType.TEXT, source=source,
             message_id=msg_id, raw_message={"quixi_funds_topic": topic},
-            metadata={**notice["metadata"], "ixian_sender": sender}))
+            metadata={}))
         self._parity.record("funds_notice", topic=topic, sender=sender,
                             ref=notice["metadata"].get("ref"),
                             amount=notice["metadata"].get("amount"))
@@ -1154,7 +1159,18 @@ class QuixiAdapter(BasePlatformAdapter):
         _cache_put(self._last_channel, sender, channel)
         await self.handle_message(MessageEvent(
             text=text, message_type=MessageType.TEXT, source=source, message_id=msg_id,
-            raw_message=payload, metadata={"channel": channel, "ixian_sender": sender}))
+            raw_message=payload, metadata={}))
+        # Automatic read receipt (msgRead type 8) once the message is handed to Hermes,
+        # so the peer's Spixi client shows the read tick. Best-effort; never blocks chat.
+        if raw_id is not None and self._rest is not None:
+            mid = parse_message_id(raw_id)
+            if mid:
+                try:
+                    await self._rest.send_spixi_message(
+                        sender, int(SpixiMessageCode.MSG_READ), mid, channel)
+                    self._parity.record("read_out", sender=sender, msg_id=mid.hex())
+                except Exception as exc:
+                    logger.debug("quixi: auto read receipt to %s failed: %s", sender, exc)
 
     def _on_nick(self, payload: dict) -> None:
         nick = _spixi_payload(payload).get("data")
@@ -1285,11 +1301,7 @@ class QuixiAdapter(BasePlatformAdapter):
             await self.handle_message(MessageEvent(
                 text="", message_type=MessageType.VOICE, source=source, message_id=msg_id,
                 raw_message=payload, media_urls=[path], media_types=["audio/wav"],
-                metadata={"channel": 0, "ixian_sender": call.peer,
-                          "quixi_voice_call": True,
-                          "quixi_session_id": call.session_id.hex(),
-                          # §B.3: observability tag for interrupting-speech utterances
-                          **({"quixi_barge_in": True} if barge_in else {})}))
+                metadata={}))
         except Exception:
             logger.exception("quixi: failed to process voice utterance from %s", call.peer)
         finally:

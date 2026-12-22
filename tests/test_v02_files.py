@@ -802,13 +802,13 @@ def test_files_emit_maps_offers_declines_and_media_kinds(tmp_path):
         assert ev.message_type == qa.MessageType.TEXT
         assert "incoming file offer from Alice" in ev.text
         assert rec.uid in ev.text and PEER in ev.text
-        assert ev.metadata["quixi_file_offer"] is True and ev.metadata["uid"] == rec.uid
+        assert ev.metadata == {} and ev.raw_message == {"quixi_file_offer": rec.uid}
 
         # declined => informational TEXT
         await ad._files_emit("declined", rec, {"reason": "too big"})
         ev = ad.events[-1]
         assert ev.message_type == qa.MessageType.TEXT and "declined" in ev.text
-        assert ev.metadata["quixi_file_declined"] is True
+        assert ev.metadata == {}
 
         # completions => MEDIA events by sniffed kind + metadata verbatim
         cases = [
@@ -829,9 +829,8 @@ def test_files_emit_maps_offers_declines_and_media_kinds(tmp_path):
             ev = ad.events[-1]
             assert ev.message_type == want_mt, f"{fname}: {ev.message_type}"
             assert ev.media_urls == [str(f)]
-            md = ev.metadata
-            assert md["quixi_file_complete"] is True and md["packets"] == 2
-            assert md["file_name"] == fname and md["size"] == len(blob)
+            assert ev.metadata == {}
+            assert ev.raw_message == {"quixi_file_uid": r.uid}
 
         # small text file => contents attached inline (labeled)
         tf = tmp_path / "notes.txt"

@@ -174,8 +174,8 @@ def test_chat_text_event_and_dedup():
         assert ev.message_type == qa.MessageType.TEXT
         assert ev.text == "hello spixi"
         assert ev.source.chat_id == PEER
-        assert ev.metadata["ixian_sender"] == PEER
-        assert ev.metadata["channel"] == 0
+        # Native admission closes metadata to an empty map for non-WhatsApp plugins
+        assert ev.metadata == {}
 
         # same id again -> deduplicated
         await ad._handle_event("Chat", chat_payload(PEER, "hello spixi", "m1"))
@@ -314,8 +314,7 @@ def test_appdata_voice_event_with_wav():
             assert w.getnchannels() == 1
             assert w.getsampwidth() == 2
             assert w.getnframes() > 0
-        assert ev.metadata["quixi_voice_call"] is True
-        assert ev.metadata["quixi_session_id"] == SESSION.hex()
+        assert ev.metadata == {}
 
     asyncio.run(run())
 

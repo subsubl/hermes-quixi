@@ -19,6 +19,11 @@ client of the **Ixian** S2 network) to Hermes Agent through a local **QuIXI** no
 The plugin talks to a QuIXI node you run yourself (REST out, MQTT in). No changes to QuIXI or
 Spixi are required, and no data goes to the plugin author.
 
+**v0.2.1 (live-gateway compatibility):** MQTT now binds an explicit wildcard address so paho
+connects through Hermes' happy-eyeballs socket wrapper; inbound events use an empty metadata map
+(Hermes' native session admission rejects custom metadata keys); successful inbound chats send
+automatic `msgRead` receipts (type 8).
+
 ![QuIXI architecture](docs/assets/quixi-architecture.png)
 
 ## Architecture

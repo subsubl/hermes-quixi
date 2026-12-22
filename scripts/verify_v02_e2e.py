@@ -210,7 +210,7 @@ class PassiveAdapter(qa.QuixiAdapter):
         self.captured.append(event)
         if not self.simulate_replies:
             return
-        sender = (event.metadata or {}).get("ixian_sender") or event.source.chat_id
+        sender = event.source.chat_id
         if event.message_type == qa.MessageType.TEXT:
             await self.send(sender, "echo: " + event.text)
 
@@ -371,9 +371,9 @@ async def main() -> int:
             "sessionId": _b64(session), "data": _b64(utter), "appId": None}))
         got_barge_voice = await wait_for(lambda: any(
             e.message_type == qa.MessageType.VOICE
-            and (e.metadata or {}).get("quixi_barge_in") is True
+            and (e.metadata or {}) == {}
             for e in ad.captured), timeout=25)
-        check("interrupting utterance -> VOICE event with quixi_barge_in=True",
+        check("interrupting utterance -> VOICE event (native-admission-safe metadata)",
               got_barge_voice)
         writer_exc = await _settle(writer, timeout=10)
         check("aborted writer task ends cleanly (paced sends stopped)", writer_exc is None,
@@ -440,9 +440,7 @@ async def main() -> int:
             "Preview": None, "PacketSize": 1024, "Channel": 0}))
         got_offer = await wait_for(lambda: any(
             e.message_type == qa.MessageType.TEXT
-            and (e.metadata or {}).get("quixi_file_offer") is True
-            and in_uid in ((e.metadata or {}).get("uid"), in_uid)
-            or (e.message_type == qa.MessageType.TEXT and in_uid in (e.text or ""))
+            and (e.raw_message or {}).get("quixi_file_offer") == in_uid
             for e in ad.captured), timeout=10)
         check("inbound: offer from allowlisted peer notifies as TEXT only "
               "(auto_accept=false)", got_offer)
@@ -477,8 +475,8 @@ async def main() -> int:
                 "Uid": in_uid, "PacketNumber": len(chunks) - 1,
                 "Data": _b64(chunks[-1] + b"OVERRUN-GARBAGE")}))
         complete_evt = await wait_for(lambda: any(
-            (e.metadata or {}).get("quixi_file_complete") is True
-            and (e.metadata or {}).get("uid") == in_uid
+            (e.raw_message or {}).get("quixi_file_uid") == in_uid
+            and (e.metadata or {}) == {}
             for e in ad.captured), timeout=15)
         check("inbound: sequential packets complete (last-chunk clamp honored)",
               complete_evt)
@@ -490,8 +488,7 @@ async def main() -> int:
               any(qp.parse_file_fully_received(d) == bytes.fromhex(in_uid)
                   for d in mock_raw(23)))
         comp_events = [e for e in ad.captured
-                       if (e.metadata or {}).get("quixi_file_complete") is True
-                       and (e.metadata or {}).get("uid") == in_uid]
+                       if (e.raw_message or {}).get("quixi_file_uid") == in_uid]
         check("inbound: completion maps PNG magic -> PHOTO MessageEvent",
               bool(comp_events) and comp_events[-1].message_type == qa.MessageType.PHOTO)
         check("inbound: no .ixipart orphan left behind",
@@ -502,10 +499,10 @@ async def main() -> int:
         publish("RequestFunds", stream_message(PEER, 6, _b64(txid)))
         got_funds = await wait_for(lambda: any(
             e.message_type == qa.MessageType.TEXT
-            and (e.metadata or {}).get("quixi_funds") is True
-            and (e.metadata or {}).get("quixi_funds_topic") == "RequestFunds"
+            and (e.metadata or {}) == {}
+            and (e.raw_message or {}).get("quixi_funds_topic") == "RequestFunds"
             for e in ad.captured), timeout=10)
-        check("funds topic -> NOTIFICATION-ONLY TEXT with quixi_funds metadata",
+        check("funds topic -> NOTIFICATION-ONLY TEXT (native-admission-safe metadata)",
               got_funds)
 
         # -- 7) quixi_end_call via the tool bridge (§C) ---------------------------

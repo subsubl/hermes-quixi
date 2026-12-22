@@ -212,8 +212,9 @@ class FakePahoClient:
         self.loop_start_calls = 0
         FakePahoClient.made.append(self)
 
-    def connect_async(self, host, port, keepalive=60):
+    def connect_async(self, host, port, keepalive=60, **kwargs):
         self.connect_async_calls.append((host, port, keepalive))
+        self.connect_async_kwargs = kwargs
         if FakePahoClient.connect_async_error is not None:
             raise FakePahoClient.connect_async_error
 
@@ -407,6 +408,7 @@ def test_full_lifecycle_disconnect_stops_everything(fake_paho, spy_rest, caplog)
         assert ok is True
         client = FakePahoClient.made[-1]
         assert client.loop_start_calls == 1
+        assert client.connect_async_kwargs.get("bind_address") == "0.0.0.0"
         assert ad.is_connected is True
         assert ad._consumer is not None and not ad._consumer.done()
 

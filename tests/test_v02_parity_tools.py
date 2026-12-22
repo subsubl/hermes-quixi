@@ -276,9 +276,8 @@ def test_chat_stream_accumulates_and_emits_final_text_once():
         texts = [e for e in ad.events if e.message_type == qa.MessageType.TEXT]
         assert len(texts) == 1
         assert texts[0].text == "Hello"
-        md = texts[0].metadata
-        assert md["quixi_chat_stream"] is True and md["parts"] == 3
-        assert md["message_id"] == mid.hex() and md["sequence"] == 3
+        assert texts[0].metadata == {}
+        assert texts[0].raw_message == {"quixi_chat_stream": mid.hex()}
         # duplicate final => suppressed (emitted-finals guard)
         await ad._handle_event("ChatStream", chatstream_payload(mid, "", 3, False))
         assert len([e for e in ad.events if e.message_type == qa.MessageType.TEXT]) == 1
@@ -522,8 +521,8 @@ def test_funds_topics_notification_only_text():
                                 "data": {"type": 6, "data": _b64(txid)}})
         ev = ad.events[-1]
         assert ev.message_type == qa.MessageType.TEXT
-        assert ev.metadata["quixi_funds"] is True
-        assert ev.metadata["quixi_funds_topic"] == "RequestFunds"
+        assert ev.metadata == {}
+        assert ev.raw_message == {"quixi_funds_topic": "RequestFunds"}
         assert txid.hex()[:64] in ev.text           # reference surfaced
         assert "cannot and will not pay" in ev.text  # invariant wording
         assert "manually in your own wallet" in ev.text
@@ -533,7 +532,8 @@ def test_funds_topics_notification_only_text():
                                {"sender": PEER, "data": {"type": 5, "data": _b64(txid)}})
         ev = ad.events[-1]
         assert "nothing here was signed or sent by Hermes" in ev.text
-        assert ev.metadata["quixi_funds"] is True
+        assert ev.metadata == {}
+        assert ev.raw_message == {"quixi_funds_topic": "SentFunds"}
 
         # TransactionSendRequest: mapped dict model with ref/amount/detail
         await ad._handle_event("TransactionSendRequest",
@@ -544,7 +544,8 @@ def test_funds_topics_notification_only_text():
                                                   "message": "invoice 42"}}})
         ev = ad.events[-1]
         assert "1.25" in ev.text and "invoice 42" in ev.text
-        assert ev.metadata["amount"] == "1.25"
+        assert ev.metadata == {}
+        assert ev.raw_message == {"quixi_funds_topic": "TransactionSendRequest"}
 
         # every funds topic is logged as a funds_notice parity event
         kinds = [e["kind"] for e in ad._parity.list_events(limit=50)]
