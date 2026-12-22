@@ -3,7 +3,7 @@
 # and replace sha with the full 40-char commit SHA of the release pin.
 name: quixi
 repo: https://github.com/subsubl/hermes-quixi
-sha: "626baf952f5f46ec6ee8d06d9c23c0a1b6e52498"
+sha: "f19cd81b58011b1963e64f4d125bff482f325879"
 description: "Chat with Hermes from the Spixi app, take Spixi VoIP calls with streaming TTS and barge-in, and exchange files both ways over the Ixian network via your own QuIXI node (loopback REST + MQTT only; no telemetry; wallet never read; inbound files need explicit accept by default)."
 maintainer: subsubl
 tier: community
