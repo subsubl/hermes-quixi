@@ -67,6 +67,7 @@ def make_config(allowed_users=PEER, **over) -> "qa.PlatformConfig":
         "vad_threshold": 300,
         "vad_silence_ms": 400,
         "min_speech_ms": 100,
+        "ipn_push_enabled": False,
     }
     extra.update(over)
     return qa.PlatformConfig(enabled=True, extra=extra)
@@ -96,6 +97,14 @@ class FakeRest:
             )
         )
         return {"sent": True}
+
+    async def my_wallet(self):
+        self.calls.append(("mywallet", {}))
+        return {"424AtwamjZYu33XyHWRYiKanQcZB6ARfrKDzMyqmbjKwrwMnv9QtjFpDsQaKKoAPG": "0"}
+
+    async def send_ipn_push(self, tag, fa="", url=None, timeout=None):
+        self.calls.append(("ipnPush", {"tag": tag, "fa": fa, "url": url, "timeout": timeout}))
+        return True
 
     async def close(self):
         self.calls.append(("close", {}))
@@ -685,5 +694,37 @@ def test_outgoing_call_plays_prerendered_message_immediately_on_answer(monkeypat
         ad._close_call(call)
         ad._calls.pop(PEER, None)
         assert PEER not in ad._announcement_peers
+
+    asyncio.run(run())
+
+
+def test_ipn_push_ping_after_outgoing_chat_and_skip_during_call():
+    """QuIXI never emits IPN pushes; the plugin pings Ixian's IPN server (OneSignal
+    tag = recipient wallet) after outgoing chat text so a closed Spixi app wakes up."""
+    async def run():
+        ad = make_adapter(make_config(ipn_push_enabled=True))
+        result = await ad.send(PEER, "hello offline user")
+        assert result.success is True
+        pings = [kw for name, kw in ad._rest.calls if name == "ipnPush"]
+        assert len(pings) == 1
+        assert pings[0]["tag"] == PEER
+        assert pings[0]["fa"] == "424AtwamjZYu33XyHWRYiKanQcZB6ARfrKDzMyqmbjKwrwMnv9QtjFpDsQaKKoAPG"
+        assert pings[0]["url"] == "https://ipn.ixian.io/v2/push.php"
+        # active voice call: do not buzz the phone with a chat notification
+        await ad._handle_event("AppRequest", apprequest_payload(PEER, SESSION))
+        await ad.send(PEER, "spoken while on call")
+        pings = [kw for name, kw in ad._rest.calls if name == "ipnPush"]
+        assert len(pings) == 1
+        ad._close_call(ad._calls[PEER])
+        ad._calls.pop(PEER, None)
+
+    asyncio.run(run())
+
+
+def test_ipn_push_disabled_by_config():
+    async def run():
+        ad = make_adapter(make_config(ipn_push_enabled=False))
+        await ad.send(PEER, "no ping please")
+        assert [kw for name, kw in ad._rest.calls if name == "ipnPush"] == []
 
     asyncio.run(run())

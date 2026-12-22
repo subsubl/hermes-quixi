@@ -134,6 +134,32 @@ class QuixiRestClient:
     async def status(self) -> Any:
         return await self._get("/status")
 
+    async def send_ipn_push(
+        self, tag: str, fa: str = "", url: str = "https://ipn.ixian.io/v2/push.php",
+        timeout: float = 5.0,
+    ) -> bool:
+        """Ping Ixian's public IPN push server (notification-only wake-up).
+
+        Spixi apps register a OneSignal tag ``ixi`` = their wallet address. The IPN
+        server pushes a wake-up notification to that tag; ``fa`` is the sender address
+        the phone uses to open the right chat. Empty ``data`` mirrors Spixi-bot's
+        ``push.php`` notification ping (no offline message payload is stored).
+        Uses a separate unauthenticated httpx client — QuIXI Basic auth must never
+        leak to ipn.ixian.io.
+        """
+        if httpx is None:
+            return False
+        payload = {"tag": tag, "data": "", "pk": "", "push": "true", "fa": fa}
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    url, data=payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"})
+            return response.status_code == 200 and response.text.strip() == "OK"
+        except Exception as exc:
+            logger.debug("IPN push ping failed for %s: %s", tag, exc)
+            return False
+
     async def my_wallet(self) -> Any:
         return await self._get("/mywallet")
 

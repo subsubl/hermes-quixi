@@ -56,6 +56,14 @@ DEFAULT_STREAMING_TTS_ENABLED = True  # streaming stays on whenever a call + pro
 DEFAULT_CALL_GREETING = True  # speak a short friend-style hello right after answering a call
 DEFAULT_CALL_DIAL_TIMEOUT_S = 30  # outgoing call rings this long before auto-cancel
 CALL_DIAL_TIMEOUT_MIN, CALL_DIAL_TIMEOUT_MAX = 5, 120
+# Spixi mobile push: QuIXI does not emit IPN pushes (its pending processor is
+# constructed with push disabled), so the plugin pings Ixian's public IPN server
+# after outgoing chat replies; the phone's OneSignal tag ("ixi" = wallet address)
+# wakes the app. data is empty (notification-only wake-up, like Spixi-bot).
+DEFAULT_IPN_PUSH_ENABLED = True
+DEFAULT_IPN_PUSH_URL = "https://ipn.ixian.io/v2/push.php"
+DEFAULT_IPN_PUSH_TIMEOUT_S = 5
+IPN_PUSH_TIMEOUT_MIN, IPN_PUSH_TIMEOUT_MAX = 1, 30
 
 # v0.2 file-transfer settings (PLAN-V0.2 §D; M2-row bounded parsing + warnings).
 def _default_files_dir() -> str:
@@ -164,6 +172,9 @@ class QuixiSettings:
     streaming_tts_enabled: bool = DEFAULT_STREAMING_TTS_ENABLED
     call_greeting: bool = DEFAULT_CALL_GREETING
     call_dial_timeout_s: int = DEFAULT_CALL_DIAL_TIMEOUT_S
+    ipn_push_enabled: bool = DEFAULT_IPN_PUSH_ENABLED
+    ipn_push_url: str = DEFAULT_IPN_PUSH_URL
+    ipn_push_timeout_s: int = DEFAULT_IPN_PUSH_TIMEOUT_S
     files_dir: str = DEFAULT_FILES_DIR
     files_auto_accept: bool = DEFAULT_FILES_AUTO_ACCEPT
     files_notify_offers: bool = DEFAULT_FILES_NOTIFY_OFFERS
@@ -257,6 +268,20 @@ class QuixiSettings:
             DEFAULT_CALL_DIAL_TIMEOUT_S, CALL_DIAL_TIMEOUT_MIN, CALL_DIAL_TIMEOUT_MAX,
             "call_dial_timeout_s",
         )
+        ipn_push_enabled = as_bool(
+            read("ipn_push_enabled", "QUIXI_IPN_PUSH_ENABLED", DEFAULT_IPN_PUSH_ENABLED),
+            DEFAULT_IPN_PUSH_ENABLED,
+        )
+        ipn_push_url = (
+            str(read("ipn_push_url", "QUIXI_IPN_PUSH_URL", DEFAULT_IPN_PUSH_URL) or "").strip()
+            or DEFAULT_IPN_PUSH_URL
+        )
+        ipn_push_timeout_s = as_bounded_int(
+            read("ipn_push_timeout_s", "QUIXI_IPN_PUSH_TIMEOUT_S",
+                 DEFAULT_IPN_PUSH_TIMEOUT_S),
+            DEFAULT_IPN_PUSH_TIMEOUT_S, IPN_PUSH_TIMEOUT_MIN, IPN_PUSH_TIMEOUT_MAX,
+            "ipn_push_timeout_s",
+        )
         files_dir = str(read("files_dir", "QUIXI_FILES_DIR", DEFAULT_FILES_DIR) or "").strip() \
             or DEFAULT_FILES_DIR
         files_auto_accept = as_bool(
@@ -328,6 +353,9 @@ class QuixiSettings:
             streaming_tts_enabled=streaming_tts_enabled,
             call_greeting=call_greeting,
             call_dial_timeout_s=call_dial_timeout_s,
+            ipn_push_enabled=ipn_push_enabled,
+            ipn_push_url=ipn_push_url,
+            ipn_push_timeout_s=ipn_push_timeout_s,
             files_dir=files_dir,
             files_auto_accept=files_auto_accept,
             files_notify_offers=files_notify_offers,

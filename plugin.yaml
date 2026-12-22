@@ -1,7 +1,7 @@
 name: quixi
 label: QuIXI
 kind: platform
-version: "0.3.0"
+version: "0.3.1"
 description: >
   Chat with Hermes from the Spixi app and place/receive Spixi VoIP voice
   calls through your own QuIXI node (Ixian network). Text messages and
@@ -119,6 +119,18 @@ optional_env:
   - name: QUIXI_CALL_DIAL_TIMEOUT_S
     description: "Seconds an outgoing Spixi call rings before it is cancelled (default 30; clamp 5..120)."
     prompt: "Outgoing call ring timeout in seconds (default 30)"
+    password: false
+  - name: QUIXI_IPN_PUSH_ENABLED
+    description: "Send an Ixian IPN wake-up push (OneSignal) after outgoing chat replies when the Spixi app may be closed (default true)."
+    prompt: "Enable offline Spixi push notifications? (true/false)"
+    password: false
+  - name: QUIXI_IPN_PUSH_URL
+    description: "IPN push endpoint (default https://ipn.ixian.io/v2/push.php)."
+    prompt: "IPN push URL"
+    password: false
+  - name: QUIXI_IPN_PUSH_TIMEOUT_S
+    description: "Timeout for the IPN push request in seconds (default 5; clamp 1..30)."
+    prompt: "IPN push timeout seconds (default 5)"
     password: false
   - name: QUIXI_FILES_DIR
     description: "Directory for received files (default <hermes home>/quixi-files; created mode 0700, symlinked dirs refused; filenames sanitized and containment-checked)."

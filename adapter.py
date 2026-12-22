@@ -242,6 +242,7 @@ class QuixiAdapter(BasePlatformAdapter):
         self._call_epoch: int = 0  # increments whenever a new call becomes active
         self._stream_call_epoch: Optional[int] = None  # call epoch of the last streaming-TTS handle
         self._announcement_peers: set[str] = set()  # outbound message already spoken; suppress duplicate reply TTS
+        self._wallet_address: Optional[str] = None  # cached primary QuIXI address for IPN push fa
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         if mqtt is None:
@@ -396,7 +397,70 @@ class QuixiAdapter(BasePlatformAdapter):
             await self._rest.send_chat_message(chat_id, content, channel)
         except Exception as exc:
             return SendResult(success=False, error=str(exc))
+        await self._ipn_push_ping(chat_id)
         return SendResult(success=True, message_id=uuid4().hex)
+
+    async def _get_wallet_address(self) -> str:
+        """Primary QuIXI wallet address (sender 'fa' for IPN pushes); cached."""
+        if self._wallet_address:
+            return self._wallet_address
+        if self._rest is None:
+            return ""
+        try:
+            wallet = await self._rest.my_wallet()
+        except Exception as exc:
+            logger.debug("quixi: could not resolve wallet address for IPN push: %s", exc)
+            return ""
+        candidates: list[str] = []
+        if isinstance(wallet, dict):
+            candidates = [str(k) for k in wallet.keys()]
+        elif isinstance(wallet, list):
+            for item in wallet:
+                if isinstance(item, dict):
+                    for key in ("address", "walletAddress", "addressWithChecksum"):
+                        if item.get(key):
+                            candidates.append(str(item[key]))
+                elif isinstance(item, str):
+                    candidates.append(item)
+        for cand in candidates:
+            addr = normalize_address(cand)
+            if addr:
+                self._wallet_address = addr
+                return addr
+        return ""
+
+    async def _ipn_push_ping(self, address: str) -> None:
+        """Wake an offline/backgrounded Spixi phone via Ixian's IPN push server.
+
+        QuIXI's own pending processor never calls OfflinePushMessages (push service
+        disabled in QuIXI), so outgoing text would otherwise sit in QuIXI's pending
+        queue silently while the Spixi app is closed. The push is notification-only:
+        tapping it opens the chat (fa = our wallet address) and the app reconnects,
+        at which point QuIXI delivers the queued message over the Ixian stream.
+        """
+        settings = self._settings
+        if settings is None or not getattr(settings, "ipn_push_enabled", True):
+            return
+        peer = normalize_address(address)
+        if not peer or peer in self._calls:
+            return  # active call: caller is already hearing us, no push needed
+        rest = self._rest
+        push = getattr(rest, "send_ipn_push", None)
+        if push is None:
+            return
+        fa = await self._get_wallet_address()
+        try:
+            ok = await push(
+                peer, fa,
+                url=getattr(settings, "ipn_push_url", "https://ipn.ixian.io/v2/push.php"),
+                timeout=float(getattr(settings, "ipn_push_timeout_s", 5) or 5))
+        except Exception as exc:
+            logger.debug("quixi: IPN push ping to %s failed: %s", peer, exc)
+            return
+        if ok:
+            logger.info("quixi: IPN push ping sent to %s", peer)
+        else:
+            logger.debug("quixi: IPN push ping to %s was not accepted", peer)
 
     async def get_chat_info(self, chat_id: str) -> dict:
         return {"name": self._nicks.get(chat_id, chat_id), "type": "dm"}

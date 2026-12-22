@@ -15,7 +15,7 @@ record of its own pass.
 
 | Suite | Command | Result (current) |
 |---|---|---|
-| Unit/integration (pytest) | `python -m pytest -q` | **309 passed** in ~15s (exit 0) |
+| Unit/integration (pytest) | `python -m pytest -q` | **311 passed** in ~14s (exit 0) |
 | Mock end-to-end (v0.1 flows) | `python scripts/verify_mock_e2e.py` | **22/22 checks passed** (~7s, exit 0) |
 | Mock end-to-end (v0.2 flows) | `python scripts/verify_v02_e2e.py` | **37/37 checks passed** (~9s, exit 0) |
 | Plugin validation | `hermes plugins validate . --install-deps` | **Validation passed.** — no `private` core-import findings (exit 0) |
@@ -753,3 +753,21 @@ Gates at release: `pytest -q` → **302 passed**; `verify_mock_e2e.py` → **22/
   repeated loud-tap barge-in regression; suite **309 passed**. E2E helper updated for the 500 ms
   barge-in window; `verify_mock_e2e.py` → **22/22**, `verify_v02_e2e.py` → **37/37**.
 - Version `0.3.0` in `plugin.yaml` / `pyproject.toml` / `docs/CATALOG-ENTRY.yaml`; release tag `v0.3.0`.
+
+
+## v0.3.1 — Spixi mobile push wake-up via IPN (no QuIXI modification) (2026-12-22)
+
+- QuIXI `Node.cs` constructs `ICPendingMessageProcessor(..., false)` and never calls
+  `OfflinePushMessages.init`, so `sendPushNotification=true` never reaches OneSignal.
+- Plugin sends an IPN notification-only ping after outgoing chat replies:
+  `POST https://ipn.ixian.io/v2/push.php` with `tag=<recipient>`, `data=""`, `pk=""`,
+  `push=true`, `fa=<QuIXI wallet address>` (mirrors Spixi-bot `PushNotifications.cs`);
+  separate unauthenticated httpx client; skipped for peers with an active voice call.
+- New settings `QUIXI_IPN_PUSH_ENABLED` (default true), `QUIXI_IPN_PUSH_URL`,
+  `QUIXI_IPN_PUSH_TIMEOUT_S` (clamp 1..30, default 5); wallet address resolved from
+  `/mywallet` (extended-address suffix normalized away) and cached.
+- Tests: `test_ipn_push_ping_after_outgoing_chat_and_skip_during_call`,
+  `test_ipn_push_disabled_by_config`; suite **311 passed**. Mock E2E **22/22**,
+  v0.2 E2E **37/37**.
+- Version `0.3.1` in `plugin.yaml` / `pyproject.toml` / `docs/CATALOG-ENTRY.yaml`;
+  release tag `v0.3.1`.

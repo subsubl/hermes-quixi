@@ -26,6 +26,16 @@ connects through Hermes' happy-eyeballs socket wrapper; inbound events use an em
 (Hermes' native session admission rejects custom metadata keys); successful inbound chats send
 automatic `msgRead` receipts (type 8).
 
+**v0.3.1 (Spixi mobile push notifications):** QuIXI's pending processor is hardcoded with
+push disabled and never initializes `OfflinePushMessages`, so a closed Spixi app receives no
+OneSignal notification. The plugin now sends an Ixian IPN notification-only wake-up ping
+(`https://ipn.ixian.io/v2/push.php`, `tag=recipient`, empty `data`, `fa=our wallet address`)
+after outgoing chat replies, matching Spixi-bot's push pattern. The Spixi app's OneSignal tag
+`ixi` is its wallet address; tapping the wake-up opens the chat and QuIXI delivers its pending
+queue when the app reconnects. Config: `QUIXI_IPN_PUSH_ENABLED` (default true),
+`QUIXI_IPN_PUSH_URL`, `QUIXI_IPN_PUSH_TIMEOUT_S` (5 s). Skipped during active voice calls;
+uses a separate unauthenticated HTTP client so QuIXI credentials never reach `ipn.ixian.io`.
+
 **v0.3.0 (outgoing calls + conversational voice):** `quixi_call` places outgoing Spixi
 VoIP calls (allowlist enforced, `QUIXI_CALL_DIAL_TIMEOUT_S` ring timeout); its optional
 `message` is synthesized while the phone rings and played the instant the callee answers,
@@ -499,7 +509,7 @@ hermes plugins validate . --install-deps                 # manifest + security s
 hermes plugins doctor .                                  # load check
 ```
 
-Current suite status (2026-12-22): **309 unit/integration tests passed**; mock end-to-end
+Current suite status (2026-12-22): **311 unit/integration tests passed**; mock end-to-end
 harnesses: `scripts/verify_mock_e2e.py` → **22/22** (v0.1 flows, unchanged) and
 `scripts/verify_v02_e2e.py` → **37/37** (streaming TTS decode round trip, live barge-in abort,
 file transfers both directions over real MQTT, parity surface). Exact outputs:
