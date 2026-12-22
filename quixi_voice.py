@@ -115,6 +115,91 @@ def frame_rms(pcm: bytes) -> float:
     return math.sqrt(sum(sample * sample for sample in samples) / count)
 
 
+def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int = SAMPLE_RATE, *,
+                   channels: int = 1, sample_width: int = 2,
+                   sample_type: str = "auto") -> bytes:
+    """Convert provider PCM to ``dst_rate`` Hz mono s16le for the Spixi VoIP downlink
+    (PLAN-V0.2 §A.3; pure Python — no numpy, import-light stays).
+
+    Defensive width handling even though ``AudioFormat`` normally declares int16:
+    ``sample_width`` 2 => int16 LE; 4 => int32 LE or float32 (``sample_type="auto"``
+    picks float32 only when every value, reinterpreted from the raw bytes, looks like
+    normalized audio in [-1, 1] — otherwise int32). Stereo-or-wider input is mean-
+    downmixed to mono. Resampling is linear interpolation with rounding; an odd
+    trailing byte is ignored, and ``src_rate == dst_rate`` mono int16 passes through.
+    """
+    text_len = len(pcm or b"")
+    if text_len == 0:
+        return b""
+    src_rate = int(src_rate or 0)
+    dst_rate = int(dst_rate or 0)
+    if src_rate <= 0 or dst_rate <= 0:
+        raise ValueError("resample_pcm16: sample rates must be positive")
+    width = int(sample_width or 2)
+    chans = max(1, int(channels or 1))
+
+    # -- decode to a normalized float list in [-1, 1] -------------------------------
+    floats: list[float] = []
+    if width == 2:
+        raw = array("h")
+        raw.frombytes(pcm[: text_len // 2 * 2])
+        if sys.byteorder == "big":
+            raw.byteswap()
+        floats = [s / 32768.0 for s in raw]
+    elif width == 4:
+        ints = array("i")
+        floats_f = array("f")
+        ints.frombytes(pcm[: text_len // 4 * 4])
+        floats_f.frombytes(pcm[: text_len // 4 * 4])
+        if sys.byteorder == "big":
+            ints.byteswap()
+            floats_f.byteswap()
+        kind = sample_type
+        if kind == "auto":
+            kind = ("float" if floats_f
+                    and all(-1.0 <= f <= 1.0 for f in floats_f) else "int")
+        if kind == "float":
+            floats = [max(-1.0, min(1.0, f)) for f in floats_f]
+        else:
+            floats = [i / 2147483648.0 for i in ints]
+    else:
+        raise ValueError(f"resample_pcm16: unsupported sample_width {width}")
+
+    # -- mean downmix to mono --------------------------------------------------------
+    if chans > 1:
+        mono = []
+        for j in range(len(floats) // chans):
+            group = floats[j * chans:(j + 1) * chans]
+            mono.append(sum(group) / len(group))
+        floats = mono
+    if not floats:
+        return b""
+
+    # -- fast path: nothing to do ----------------------------------------------------
+    if src_rate == dst_rate and width == 2 and chans == 1:
+        return pcm[: text_len // 2 * 2]
+
+    # -- linear-interpolation resample with rounding ----------------------------------
+    n_src = len(floats)
+    n_dst = max(1, int(round(n_src * dst_rate / src_rate)))
+    scale = src_rate / dst_rate
+    out = array("h", bytes(2 * n_dst))  # n_dst zeroed int16 slots
+    last = n_src - 1
+    for i in range(n_dst):
+        pos = i * scale
+        i0 = int(pos)
+        if i0 > last:
+            i0 = last
+        i1 = i0 + 1 if i0 < last else last
+        frac = pos - i0
+        value = floats[i0] + (floats[i1] - floats[i0]) * frac
+        iv = int(round(value * 32767.0))
+        out[i] = max(-32768, min(32767, iv))
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes()
+
+
 class EnergyVad:
     """Energy-threshold voice activity detector over s16le mono PCM.
 
@@ -146,6 +231,14 @@ class EnergyVad:
         self._speech_ms = 0
         self._voiced_ms = 0
         self._silence_run_ms = 0
+
+    @property
+    def voiced_ms(self) -> float:
+        """Voiced duration accumulated so far in the CURRENT utterance attempt.
+
+        Exposed for the barge-in playback probe (PLAN-V0.2 §B.1): sustained peer
+        speech is ``voiced_ms >= min_speech_ms`` without waiting for end-of-speech."""
+        return float(self._voiced_ms)
 
     def feed(self, pcm: bytes) -> list[bytes]:
         """Feed decoded PCM; returns finalized utterances (each a s16le PCM blob)."""
@@ -260,6 +353,13 @@ class SpixiOpusCodec:
         frame = self._pending + b"\x00" * (FRAME_BYTES - len(self._pending))
         self._pending = b""
         return [self.encoder.encode(frame, FRAME_SAMPLES)]
+
+    def discard_pending(self) -> None:
+        """Drop the buffered partial-frame carry WITHOUT encoding it.
+
+        Used on abort/barge-in (PLAN-V0.2 §A.2/§B.2): stale tail audio must never
+        leak into the next playback session."""
+        self._pending = b""
 
     def decode_payload(self, payload: bytes) -> bytes:
         """Decode a Spixi appData payload (concatenated ``<h``-prefixed Opus packets) to s16le PCM.

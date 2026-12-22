@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>QuIXI architecture — hermes-quixi</title>
+<title>QuIXI architecture — hermes-quixi v0.2</title>
 <style>
   :root {
     --bg: #0b0f14;
@@ -17,6 +17,7 @@
     --chat: #64b5f6;   /* blue  — chat          */
     --hermes: #b39ddb; /* violet— Hermes core   */
     --warn: #ef9a9a;   /* red   — reject/security */
+    --file: #f48fb1;   /* pink  — file transfer (v0.2) */
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 1600px; height: 1000px; }
@@ -24,18 +25,18 @@
     background: var(--bg);
     color: var(--text);
     font-family: "Inter", "Segoe UI", "DejaVu Sans", system-ui, sans-serif;
-    padding: 30px 34px 22px;
+    padding: 16px 30px 12px;
     display: flex;
     flex-direction: column;
-    gap: 34px;
+    gap: 8px;
     justify-content: center;
   }
-  header { display: flex; align-items: baseline; gap: 18px; }
-  header h1 { font-size: 30px; font-weight: 700; letter-spacing: .2px; }
-  header .sub { color: var(--muted); font-size: 15px; }
+  header { display: flex; align-items: baseline; gap: 16px; }
+  header h1 { font-size: 24px; font-weight: 700; letter-spacing: .2px; }
+  header .sub { color: var(--muted); font-size: 12.8px; }
   .section-label {
-    font-size: 14px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 1.6px; color: var(--muted); margin-bottom: 8px;
+    font-size: 12px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 1.5px; color: var(--muted); margin-bottom: 4px;
   }
   .band { display: flex; flex-direction: column; }
 
@@ -45,16 +46,16 @@
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 14px 16px;
-    display: flex; flex-direction: column; gap: 6px;
+    padding: 9px 13px;
+    display: flex; flex-direction: column; gap: 4px;
   }
-  .node h2 { font-size: 18px; font-weight: 700; }
+  .node h2 { font-size: 16px; font-weight: 700; }
   .node .tag {
-    align-self: flex-start; font-size: 11.5px; font-weight: 700;
+    align-self: flex-start; font-size: 11px; font-weight: 700;
     letter-spacing: 1px; text-transform: uppercase;
     padding: 2px 8px; border-radius: 20px;
   }
-  .node ul { list-style: none; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+  .node ul { list-style: none; font-size: 12px; color: var(--muted); line-height: 1.4; }
   .node ul b { color: var(--text); font-weight: 600; }
   .tag.phone  { background: rgba(100,181,246,.15); color: var(--chat); }
   .tag.net    { background: rgba(146,162,184,.15); color: var(--muted); }
@@ -62,11 +63,11 @@
   .tag.hermes { background: rgba(179,157,219,.18); color: var(--hermes); }
 
   .link {
-    flex: 0 0 130px;
-    display: flex; flex-direction: column; justify-content: center; gap: 26px;
+    flex: 0 0 112px;
+    display: flex; flex-direction: column; justify-content: center; gap: 20px;
     padding: 0 4px;
   }
-  .link.wide { flex: 0 0 190px; gap: 14px; }
+  .link.wide { flex: 0 0 168px; gap: 12px; }
   .arrow { text-align: center; }
   .arrow .line {
     height: 2px; margin: 0 8px 4px;
@@ -79,61 +80,70 @@
   }
   .arrow .line::before { left: 4px;  border-right-color: currentColor; }
   .arrow .line::after  { right: 4px; border-left-color: currentColor; }
-  .arrow .cap { font-size: 12.5px; font-weight: 600; line-height: 1.35; }
-  .arrow .cap small { display: block; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+  .arrow .cap { font-size: 11.5px; font-weight: 600; line-height: 1.3; }
+  .arrow .cap small { display: block; font-weight: 400; color: var(--muted); font-size: 10.8px; }
   .c-rest  { color: var(--rest); }
   .c-mqtt  { color: var(--mqtt); }
   .c-chat  { color: var(--chat); }
   .c-e2e   { color: #8fb4d9; }
 
   /* ---------- flow rows ---------- */
-  .flow { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .flow { display: flex; align-items: stretch; gap: 5px; flex-wrap: nowrap; }
   .step {
     border-radius: 10px;
-    padding: 9px 12px;
-    font-size: 13.5px;
-    line-height: 1.35;
+    padding: 6px 9px;
+    font-size: 12.5px;
+    line-height: 1.26;
     border: 1px solid var(--border);
     background: var(--panel2);
     text-align: center;
     flex: 1 1 0;
     min-width: 0;
+    display: flex; flex-direction: column; justify-content: center;
   }
   .step b { font-weight: 700; }
-  .step small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+  .step small { display: block; color: var(--muted); font-size: 10.8px; margin-top: 1px; overflow-wrap: anywhere; }
   .step.voice  { border-color: rgba(125,220,138,.45); background: rgba(125,220,138,.07); }
   .step.chat   { border-color: rgba(100,181,246,.45); background: rgba(100,181,246,.07); }
   .step.hermes { border-color: rgba(179,157,219,.5);  background: rgba(179,157,219,.09); }
   .step.warn   { border-color: rgba(239,154,154,.5);  background: rgba(239,154,154,.08); }
   .step.rest   { border-color: rgba(77,208,225,.45);  background: rgba(77,208,225,.07); }
   .step.mqtt   { border-color: rgba(255,183,77,.45);  background: rgba(255,183,77,.07); }
-  .farrow { flex: 0 0 18px; text-align: center; color: var(--muted); font-size: 17px; font-weight: 700; }
+  .step.file   { border-color: rgba(244,143,177,.45); background: rgba(244,143,177,.07); }
+  .farrow { flex: 0 0 16px; align-self: center; text-align: center; color: var(--muted); font-size: 15px; font-weight: 700; }
   .num {
-    display: inline-block; min-width: 18px; height: 18px; line-height: 18px;
+    display: inline-block; min-width: 17px; height: 17px; line-height: 17px;
     border-radius: 50%; background: rgba(230,237,243,.14); color: var(--text);
-    font-size: 11px; font-weight: 700; text-align: center; margin-right: 5px;
+    font-size: 10.5px; font-weight: 700; text-align: center; margin-right: 4px;
+  }
+  .rowlabel {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 1.3px; color: var(--muted); margin: 1px 0 3px;
   }
   .note {
-    margin-top: 8px; font-size: 12.5px; color: var(--muted); line-height: 1.5;
+    margin-top: 5px; font-size: 11.5px; color: var(--muted); line-height: 1.35;
   }
   .note b { color: var(--warn); font-weight: 600; }
   .note .g { color: var(--voice); font-weight: 600; }
+  .note .r { color: var(--rest); font-weight: 600; }
+  .note .m { color: var(--mqtt); font-weight: 600; }
+  .note .p { color: var(--file); font-weight: 600; }
 
   /* ---------- footer legend ---------- */
   footer {
-    display: flex; gap: 26px; align-items: center;
-    border-top: 1px solid var(--border); padding-top: 12px;
-    font-size: 12.5px; color: var(--muted);
+    display: flex; gap: 20px; align-items: center;
+    border-top: 1px solid var(--border); padding-top: 9px;
+    font-size: 11.5px; color: var(--muted);
   }
-  .key { display: flex; align-items: center; gap: 7px; }
-  .swatch { width: 12px; height: 12px; border-radius: 3px; }
+  .key { display: flex; align-items: center; gap: 6px; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; }
 </style>
 </head>
 <body>
 
 <header>
   <h1>QuIXI architecture — hermes-quixi plugin</h1>
-  <div class="sub">Spixi phone ⇄ Ixian S2 ⇄ QuIXI node ⇄ Hermes Agent · REST out / MQTT in · no changes to QuIXI or Spixi</div>
+  <div class="sub">Spixi phone ⇄ Ixian S2 ⇄ QuIXI node ⇄ Hermes Agent · REST out / MQTT in · no changes to QuIXI or Spixi · v0.2: streaming voice + barge-in + files + parity</div>
 </header>
 
 <!-- ============ 1 · system architecture ============ -->
@@ -141,7 +151,7 @@
   <div class="section-label">1 · System architecture</div>
   <div class="arch">
 
-    <div class="node" style="flex:0 0 250px;">
+    <div class="node" style="flex:0 0 238px;">
       <span class="tag phone">Phone</span>
       <h2>Spixi app</h2>
       <ul>
@@ -158,7 +168,7 @@
       </div>
     </div>
 
-    <div class="node" style="flex:0 0 250px;">
+    <div class="node" style="flex:0 0 238px;">
       <span class="tag net">Network</span>
       <h2>Ixian S2</h2>
       <ul>
@@ -177,10 +187,10 @@
 
     <div class="node" style="flex:1 1 auto;">
       <span class="tag quixi">Your server</span>
-      <h2>QuIXI node <span style="font-weight:400;color:var(--muted);font-size:14px;">(.NET, testnet/mainnet)</span></h2>
+      <h2>QuIXI node <span style="font-weight:400;color:var(--muted);font-size:13px;">(.NET, testnet/mainnet)</span></h2>
       <ul>
         <li><b class="c-rest">REST API :8001</b> — HTTP Basic auth, all outbound calls</li>
-        <li><b class="c-mqtt">MQTT :1883</b> — publishes events: <b>Chat</b>, <b>AppRequest</b>, <b>AppData</b>, AppRequestAccept/Reject, AppEndSession, Nick, FriendStatusUpdate…</li>
+        <li><b class="c-mqtt">MQTT :1883</b> — publishes events: <b>Chat</b>, <b>AppRequest</b>, <b>AppData</b>, AppRequestAccept/Reject, AppEndSession, Nick, FriendStatusUpdate + v0.2 file/parity topics (§4–5)</li>
         <li>wallet <b>ixian.wal</b> — never read by the plugin</li>
       </ul>
     </div>
@@ -188,7 +198,7 @@
     <div class="link wide">
       <div class="arrow c-rest">
         <div class="line"></div>
-        <div class="cap">REST → outbound<small>sendChatMessage · sendSpixiMessage (type 21) · contacts · status</small></div>
+        <div class="cap">REST → outbound<small>sendChatMessage · sendSpixiMessage (21 voice · 10–13/23 files) · sendChatStreamMessage · contacts</small></div>
       </div>
       <div class="arrow c-mqtt">
         <div class="line"></div>
@@ -196,13 +206,13 @@
       </div>
     </div>
 
-    <div class="node" style="flex:0 0 330px; border-color: rgba(179,157,219,.45);">
+    <div class="node" style="flex:0 0 320px; border-color: rgba(179,157,219,.45);">
       <span class="tag hermes">Hermes Agent</span>
-      <h2>quixi plugin <span style="font-weight:400;color:var(--muted);font-size:14px;">(kind: platform)</span></h2>
+      <h2>quixi plugin <span style="font-weight:400;color:var(--muted);font-size:13px;">(kind: platform)</span></h2>
       <ul>
         <li><b>QuixiAdapter</b> (BasePlatformAdapter) — chat + voice bridge</li>
-        <li>Voice: Opus decode ⇄ VAD ⇄ WAV, STT in / TTS out (ffmpeg → 16 kHz PCM)</li>
-        <li><b>Tools</b> (any session): quixi_status, quixi_contacts, quixi_send_message, quixi_get_messages, quixi_add_contact, quixi_accept_contact, quixi_remove_contact</li>
+        <li>Voice: Opus decode ⇄ VAD ⇄ WAV · STT in · <b>streamed TTS out + barge-in</b> (§3) · files (§4)</li>
+        <li><b>Tools</b> (any session): <b>18</b> — chat/contacts · call control · file transfer · parity (§5)</li>
       </ul>
     </div>
 
@@ -211,7 +221,7 @@
 
 <!-- ============ 2 · voice call flow ============ -->
 <div class="band">
-  <div class="section-label">2 · Voice call flow (Spixi VoIP ⇄ Hermes STT/TTS)</div>
+  <div class="section-label">2 · Voice call flow — setup · STT · whole-file fallback reply</div>
 
   <div class="flow">
     <div class="step chat"><span class="num">1</span><b>Call placed</b><small>Spixi phone → AppRequest</small></div>
@@ -229,7 +239,7 @@
     <div class="step hermes"><span class="num">7</span><b>Hermes agent</b><small>"thinking" — mic frames ignored · 180 s safety reset</small></div>
   </div>
 
-  <div class="flow" style="margin-top:10px;">
+  <div class="flow" style="margin-top:7px;">
     <div class="step hermes"><span class="num">8</span><b>Agent reply</b><small>text + spoken answer</small></div>
     <div class="farrow">→</div>
     <div class="step hermes"><span class="num">9</span><b>TTS</b><small>voice.auto_tts: true or /voice on</small></div>
@@ -242,29 +252,84 @@
     <div class="farrow">→</div>
     <div class="step chat"><span class="num">13</span><b>Spoken back</b><small>heard in the Spixi call · text transcript also sent to chat</small></div>
     <div class="farrow" style="opacity:0;">→</div>
-    <div class="step warn" style="flex:0 0 210px;"><b>Hangup</b><small>appEndSession (31), either side — call state + timers torn down</small></div>
+    <div class="step warn" style="flex:0 0 210px;"><b>Hangup</b><small>appEndSession (31) — either side or quixi_end_call · state + timers torn down</small></div>
   </div>
 
   <div class="note">
-    <b>Secure by default:</b> calls auto-answer only if <span class="g">QUIXI_VOICE_ENABLED</span> and sender is in <span class="g">QUIXI_ALLOWED_USERS</span> (or QUIXI_ALLOW_ALL_USERS); otherwise explicit reject + log. One active call per peer; no barge-in while thinking.
+    <b>Secure by default:</b> calls auto-answer only if <span class="g">QUIXI_VOICE_ENABLED</span> and sender is in <span class="g">QUIXI_ALLOWED_USERS</span> (or QUIXI_ALLOW_ALL_USERS); otherwise explicit reject + log. One active call per peer; mic frames ignored while thinking. Steps 8–13 = whole-file reply (<b>fallback</b>) — the v0.2 default streams clause-by-clause (§3).
   </div>
 </div>
 
-<!-- ============ 3 · chat flow ============ -->
+<!-- ============ 3 · streaming TTS + barge-in ============ -->
 <div class="band">
-  <div class="section-label">3 · Text chat flow</div>
+  <div class="section-label">3 · Voice v0.2 — streaming TTS seam + barge-in</div>
+
+  <div class="rowlabel">Streaming reply path (clause-by-clause)</div>
   <div class="flow">
-    <div class="step chat"><b>Spixi chat message</b><small>typed on the phone</small></div>
+    <div class="step hermes"><b>LLM deltas</b><small>gateway streaming consumer · thread-safe queue</small></div>
     <div class="farrow">→</div>
-    <div class="step mqtt"><b>MQTT topic Chat</b><small>SpixiMessage type 0 · data.data = UTF-8 text</small></div>
+    <div class="step hermes"><b>Sentence chunker</b><small>clause boundaries · &lt;think&gt; stripped</small></div>
     <div class="farrow">→</div>
-    <div class="step hermes"><b>MessageEvent (TEXT)</b><small>allowlist filter → handle_message → Hermes turn</small></div>
+    <div class="step hermes"><b>StreamingTTSProvider</b><small>synthesises each clause — speech starts at the FIRST clause</small></div>
     <div class="farrow">→</div>
-    <div class="step hermes"><b>Hermes agent</b><small>reply generated</small></div>
+    <div class="step voice"><b>Adapter hooks</b><small>begin/write/finish/abort_streaming_tts · one open handle per call</small></div>
     <div class="farrow">→</div>
-    <div class="step rest"><b>REST /sendChatMessage</b><small>outbound is always REST (QuIXI publishes only)</small></div>
+    <div class="step voice"><b>Resample → 16 kHz</b><small>mono s16le · linear interpolation · any provider rate</small></div>
     <div class="farrow">→</div>
-    <div class="step chat"><b>Reply in Spixi chat</b><small>live events; quixi_get_messages tool for history</small></div>
+    <div class="step voice"><b>Opus 20 ms frames</b><small>320 samples · 640 B PCM · length-prefixed</small></div>
+    <div class="farrow">→</div>
+    <div class="step rest"><b>Paced type-21 batches</b><small>≥150 B · ≤10 frames · 20 ms/frame cadence</small></div>
+  </div>
+
+  <div class="rowlabel">Barge-in — interrupt playback by speaking</div>
+  <div class="flow">
+    <div class="step voice"><b>Mic audio during playback</b><small>inbound AppData feeds a dedicated playback VAD (link has NO echo cancellation)</small></div>
+    <div class="farrow">→</div>
+    <div class="step voice"><b>Speech onset detected</b><small>raised threshold (default 900 RMS) · 250 ms guard after our first outbound frame</small></div>
+    <div class="farrow">→</div>
+    <div class="step warn"><b>Abort playback</b><small>handle.aborted · pacing sleeps cancelled · late chunks dropped silently</small></div>
+    <div class="farrow">→</div>
+    <div class="step voice"><b>Listen again</b><small>call returns to active · idle watchdog re-armed — no type 31 sent</small></div>
+    <div class="farrow">→</div>
+    <div class="step hermes"><b>Interrupting utterance</b><small>completes as VOICE MessageEvent · metadata quixi_barge_in=True</small></div>
+  </div>
+
+  <div class="note">
+    <b>Suppression &amp; fallback:</b> first audible chunk ⇒ gateway sets <span class="g">suppress_whole_file</span> (never replays whole-file auto-TTS that turn) · failure BEFORE first audible chunk ⇒ v0.1 <span class="r">send_voice</span> fallback fires unchanged · abort_streaming_tts is idempotent and never hangs up — only appEndSession (31) ends a call · stop phrase = say "hang up"/"goodbye" → agent calls <span class="g">quixi_end_call</span>.
+  </div>
+</div>
+
+<!-- ============ 4 · bidirectional file transfer ============ -->
+<div class="band">
+  <div class="section-label">4 · File transfer v0.2 — bidirectional (plugin ⇄ Spixi)</div>
+  <div class="flow">
+    <div class="step file"><b>FileHeader (12)</b><small>uid · fileName · fileSize · packetSize · channel</small></div>
+    <div class="farrow">→</div>
+    <div class="step file"><b>AcceptFile (13)</b><small>receiver accepts · preallocates .ixipart temp</small></div>
+    <div class="farrow">→</div>
+    <div class="step file"><b>RequestFileData (11)</b><small>receiver pulls strictly the NEXT packet (sequential)</small></div>
+    <div class="farrow">⇄</div>
+    <div class="step file"><b>FileData (10)</b><small>chunk ≤ packetSize · last packet shorter · repeated per packet</small></div>
+    <div class="farrow">→</div>
+    <div class="step file"><b>FileFullyReceived (23)</b><small>completion ack · uid hash bytes.fromhex(uid)</small></div>
+  </div>
+  <div class="note">
+    <b>Queue/state &amp; safety:</b> strict packet ordering with dedup per uid · stall re-request after 60 s · outbound packet <span class="p">16 KiB default</span> (hex-URL-safe; clamp 4–100 KiB) · sanitized basenames contained under files dir · <span class="p">25 MiB</span> in/out size gates · sender must pass allowlist, <b>auto-accept OFF by default</b> — offers logged/notified, accepted via <span class="g">quixi_accept_file</span> / declined via <span class="g">quixi_reject_file</span> · ≤4 concurrent transfers per direction · timeouts reap state + temp files. Outbound driven by <span class="g">quixi_send_file</span> (REST out · MQTT waits).
+  </div>
+</div>
+
+<!-- ============ 5 · Spixi parity ============ -->
+<div class="band">
+  <div class="section-label">5 · Spixi parity v0.2 — events surfaced &amp; 18 tools</div>
+  <div class="flow">
+    <div class="step mqtt"><b>ChatStream (53)</b><small>streamed reply text — partials accumulate into ONE final TEXT event (dedup guards)</small></div>
+    <div class="farrow">·</div>
+    <div class="step mqtt"><b>Receipts · presence · moderation</b><small>MsgTyping · MsgRead/MsgReceived · MsgReaction · MsgDelete · Avatar · FriendStatusUpdate</small></div>
+    <div class="farrow">·</div>
+    <div class="step warn"><b>Funds — notification-only</b><small>RequestFunds / SentFunds / Transaction* → rendered as neutral notice texts; NEVER constructed, signed, or broadcast</small></div>
+  </div>
+  <div class="note">
+    <b>Tools — 18 total:</b> base 7 (status · contacts · send_message · get_messages · add/accept/remove_contact) + call: <span class="g">quixi_end_call</span> + files: <span class="p">quixi_send_file · quixi_accept_file · quixi_reject_file</span> + parity: <span class="m">quixi_react · quixi_delete_message · quixi_send_typing · quixi_mark_read · quixi_send_chat_stream · quixi_avatar · quixi_message_events</span> — stdlib-only tools.py; file ops route through the connected adapter (clean error standalone).
   </div>
 </div>
 
@@ -274,8 +339,9 @@
   <div class="key"><div class="swatch" style="background:var(--rest);"></div>REST outbound (plugin calls)</div>
   <div class="key"><div class="swatch" style="background:var(--voice);"></div>Voice / audio pipeline</div>
   <div class="key"><div class="swatch" style="background:var(--hermes);"></div>Hermes internals</div>
+  <div class="key"><div class="swatch" style="background:var(--file);"></div>File transfer (v0.2)</div>
   <div class="key"><div class="swatch" style="background:var(--warn);"></div>Security / reject path</div>
-  <div style="margin-left:auto;">hermes-quixi v0.1 · docs/assets/quixi-architecture</div>
+  <div style="margin-left:auto;">hermes-quixi v0.2 · docs/assets/quixi-architecture</div>
 </footer>
 
 </body>

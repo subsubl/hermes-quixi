@@ -1,4 +1,4 @@
-# PR: plugin-catalog: add quixi (Spixi/Ixian chat + voice via QuIXI)
+# PR: plugin-catalog: add quixi v0.2.0 (Spixi/Ixian chat + voice + files via QuIXI)
 
 ## What this PR does
 
@@ -13,19 +13,34 @@ QuIXI node:
 - **Voice calls**: Spixi VoIP calls are answered by Hermes — inbound Opus audio is decoded,
   run through a VAD, transcribed by Hermes STT, and the TTS reply is Opus-encoded and streamed
   back into the call (requires `voice.auto_tts: true` or `/voice on` for spoken replies).
+  v0.2 adds clause-by-clause **streaming TTS** (speech starts after the first clause) and
+  **barge-in** interruption during playback (playback-VAD threshold + echo-guard window;
+  headphones recommended — the link has no echo cancellation).
+- **File transfer (v0.2)**: bidirectional Spixi file transfer via the native protocol
+  (`quixi_send_file` / `quixi_accept_file` / `quixi_reject_file`; types 12/13/11/10/23).
+  Inbound auto-accept is OFF by default and strangers are never auto-accepted.
+- **Spixi parity (v0.2)**: streamed chat text (chatStream), typing indicators, read/received
+  receipts, reactions, message delete, avatar caching, presence/leave handling — surfaced
+  read-only via `quixi_message_events`; funds/transaction topics render as notifications
+  ONLY (the plugin never constructs, signs or sends transactions).
 - **Tools**: `quixi_status`, `quixi_contacts`, `quixi_send_message`, `quixi_get_messages`,
-  `quixi_add_contact`, `quixi_accept_contact`, `quixi_remove_contact`.
+  `quixi_add_contact`, `quixi_accept_contact`, `quixi_remove_contact`, plus 11 v0.2 tools:
+  `quixi_end_call`, `quixi_send_file`, `quixi_accept_file`, `quixi_reject_file`,
+  `quixi_react`, `quixi_delete_message`, `quixi_send_typing`, `quixi_mark_read`,
+  `quixi_send_chat_stream`, `quixi_avatar`, `quixi_message_events`.
 
 Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `5726777c346b3342e3e446f78bdd28fb28320d5a`,
-version 0.1.0). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
+version 0.2.0). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
 built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Hermes surfaces used
 
 - `ctx.register_platform(...)` — platform adapter `quixi` (`QuixiAdapter` extends the public
-  `BasePlatformAdapter`; `connect`/`disconnect`/`send`/`get_chat_info`/`send_voice`).
-- `ctx.register_tool(...)` — the seven `quixi_*` tools (toolset `quixi`), import-light
-  `tools.py` using stdlib only.
+  `BasePlatformAdapter`; `connect`/`disconnect`/`send`/`get_chat_info`/`send_voice`, plus the
+  public gateway streaming-TTS seam `supports/begin/write/finish/abort_streaming_tts`).
+- `ctx.register_tool(...)` — the eighteen `quixi_*` tools (toolset `quixi`), import-light
+  `tools.py` using stdlib only (call/file/parity tools route through a queue-based service
+  bridge the adapter registers at connect — `tools.py` imports no adapter code).
 - Public imports only: `gateway.platforms.base`, `gateway.platforms.event`,
   `gateway.platforms.helpers`, `gateway.platforms._shared`, `gateway.config`,
   `agent.secret_scope.get_secret`. No `hermes_cli.*` or private core imports.
@@ -47,7 +62,20 @@ built entirely on public Hermes surfaces — no core changes, no overrides.
   tool approval.
 - **Call safety**: Spixi VoIP calls are auto-answered only for explicitly allowlisted contacts
   (`QUIXI_ALLOWED_USERS`); all other callers are rejected. Without an allowlist, calls are
-  rejected with a warning.
+  rejected with a warning. Calls can be ended via the approval-gated `quixi_end_call` tool.
+- **File transfer safety (v0.2)**: inbound offers are never silently accepted — acceptance
+  requires the explicit `quixi_accept_file` tool, or `QUIXI_FILES_AUTO_ACCEPT=true` together
+  with an allowlisted sender (default **false**; strangers are never auto-accepted even when
+  it is true). Filenames are sanitized (basename-only, control chars stripped, ≤128 chars)
+  and every resolved path is containment-checked under `QUIXI_FILES_DIR` (created mode 0700;
+  symlinked directories refused). Size gates (default 25 MiB per direction, clamped 1–100)
+  and preallocated `.ixipart` temps bound disk use; temps are deleted on every terminal state
+  plus a connect-time orphan sweep (>24 h). Handlers match transfer uid AND sender address.
+  Completed files are inert data (display-only media mapping; ≤64 KiB text attachments inline).
+  No wallet interaction anywhere in this feature.
+- **Funds (v0.2)**: payment/transaction topics (SentFunds/RequestFunds/transaction*) render
+  as notifications only — the plugin never constructs, signs or broadcasts transactions, and
+  no configuration enables sending (audit-tested).
 - **Dependencies**: `httpx>=0.28.1,<0.30`, `paho-mqtt>=2.1,<3`, `opuslib>=3.0.1,<4` (bounded;
   `opuslib` is a pure-Python ctypes wrapper over the system `libopus`).
 - **External requirements**: the plugin requires the user to run their own QuIXI node and MQTT
@@ -55,7 +83,8 @@ built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Verification
 
-Results below were re-run on 2026-12-22 against this checkout. Test fixtures and the mock
+Results below were re-run on 2026-12-22 against the v0.2.0 checkout (v0.1 hardening slices +
+v0.2 features; slices 1–3 uncommitted at verification time). Test fixtures and the mock
 QuIXI node are vendored in-repo (`tests/fixtures/`, `tests/mock_quixi.py`) with portable,
 `__file__`-relative paths, so a fresh clone plus a Hermes core checkout reproduces
 everything except the live-node smoke. Full command outputs: `docs/VERIFICATION.md`.
@@ -68,12 +97,15 @@ streams) and corrupt-frame skips bounded to 3 consecutive frames before hanging 
 numeric-config clamps with warnings, global caps (4 concurrent calls, 1000-event inbound
 queue, bounded caches), 16-byte session-id validation, ffmpeg argv hardening and
 plain-http URL warnings — closed out by **Talos B2**, whose §8 failure-row tests cover
-REST down, MQTT down and missing opuslib.
+REST down, MQTT down and missing opuslib. The v0.2 feature round (streaming TTS + barge-in,
+bidirectional file transfer, Spixi parity surface) added 115 more tests on top.
 
 - [x] `hermes plugins validate <checkout> --install-deps` → **"Validation passed."**,
       exit 0 (manifest, declared capabilities, dependency bounds, security scan, no core
-      overrides).
-- [x] `hermes plugins doctor` → loads and registers: **`registrations: 7 tool(s), 0
+      overrides). One informational isolation note: the verification SCRIPTS register the
+      platform via `gateway.platform_registry` directly so they can drive the adapter
+      standalone (same pattern as the v0.1 e2e script); admission unaffected.
+- [x] `hermes plugins doctor` → loads and registers: **`registrations: 18 tool(s), 0
       hook(s)`**, exit 0. Precise caveat: on a bare checkout whose Hermes CLI runtime lacks
       `paho-mqtt`/`opuslib`, doctor additionally prints `ERROR: Unsatisfied Python
       requirements in this runtime` until the plugin is installed/enabled so its deps land
@@ -81,14 +113,23 @@ REST down, MQTT down and missing opuslib.
       then restart Hermes); with the plugin's deps present in the runtime it prints **OK**.
       Not an unconditional OK on a bare checkout — though manifest/discovery/import/
       registration health is unaffected either way.
-- [x] `python -m pytest -q` → **159 passed** (exit 0; re-run 2026-12-22) without a live
-      QuIXI/broker: protocol/codec/VAD units plus adapter tests with mocked REST and
-      injected MQTT events (allowlist accept/reject, VOICE event mapping, Opus framing,
-      VAD), the 66-test hardening suite (Talos G1/G2 + Teto M1–M3/L1–L6) and the 17-test
-      B2 failure-row suite (REST down, MQTT down, opuslib missing).
+- [x] `python -m pytest -q` → **298 passed** (exit 0; re-run 2026-12-22) without a live
+      QuIXI/broker: protocol/codec/VAD/resampler units, adapter tests with mocked REST and
+      injected MQTT events (allowlist accept/reject, VOICE event mapping, Opus framing, VAD),
+      the 66-test hardening suite (Talos G1/G2 + Teto M1–M3/L1–L6), the 17-test B2
+      failure-row suite (REST down, MQTT down, opuslib missing) and the 115-test v0.2 suites
+      (resample/streaming-TTS seam/barge-in, file-transfer state machines both directions,
+      parity surface + all 18 tool schemas + stdlib-only import-graph audit).
 - [x] `python scripts/verify_mock_e2e.py` → **22/22 checks passed** (exit 0): real
       mosquitto + mock QuIXI REST; full call lifecycle incl. type-28/29 signaling, Opus
       stream decoded back to PCM, contact-request no-auto-accept, disconnect hangup.
+- [x] `python scripts/verify_v02_e2e.py` → **37/37 checks passed** (exit 0; new in v0.2):
+      real-MQTT mock flow — provider-simulated streaming TTS decoded back to PCM (90 frames),
+      live barge-in abort over published mic AppData (call stays alive, NO type 31, VOICE
+      event with `quixi_barge_in=True`), outbound file drive with sequential pulls and
+      byte-exact reconstruction, inbound offer → tool-bridge accept → packets → rename →
+      type-23 receipt → PHOTO event, funds notification, end-call via tool bridge, clean
+      disconnect.
 - [x] Real testnet smoke `python scripts/smoke_real_node.py <pass>` → **4/4 SMOKE PASS**
       (exit 0): adapter connect/disconnect, `quixi_status`, `quixi_contacts` against a
       live qxc-0.9.4a testnet node. Caveat: the node was still syncing during
@@ -108,6 +149,8 @@ integration repo, not owned by the QuIXI/Ixian vendor (ixian-platform), so we do
 ## Notes
 
 - Entry fields match `plugin-catalog/README.md` schema; `capabilities:` matches what the
-  pinned code registers exactly (7 tools, no hooks/middleware/env requirements — all config is
+  pinned code registers exactly (18 tools, no hooks/middleware/env requirements — all config is
   optional with safe loopback defaults).
-- `sha` is pinned to commit `5726777c346b3342e3e446f78bdd28fb28320d5a` (v0.1.0); future updates will be SHA-bump PRs.
+- `sha` currently points at `5726777c346b3342e3e446f78bdd28fb28320d5a`; it will be re-pinned
+  to the v0.2.0 release commit by the maintainer before submission — future updates are
+  SHA-bump PRs.

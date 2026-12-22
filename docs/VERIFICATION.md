@@ -8,7 +8,22 @@ Scope: re-verification after Daedalus fixed the two production defects
 isolated in the first pass. No production code was modified in this pass;
 only `tests/`, `scripts/`, and this file were written.
 
-## Summary
+## Current status (2026-12-22 — v0.2.0 pre-release regression refresh)
+
+Superseding numbers below; every section further down is a dated historical
+record of its own pass.
+
+| Suite | Command | Result (current) |
+|---|---|---|
+| Unit/integration (pytest) | `python -m pytest -q` | **298 passed** in ~14s (exit 0) |
+| Mock end-to-end (v0.1 flows) | `python scripts/verify_mock_e2e.py` | **22/22 checks passed** (~7s, exit 0) |
+| Mock end-to-end (v0.2 flows) | `python scripts/verify_v02_e2e.py` | **37/37 checks passed** (~9s, exit 0) |
+| Plugin validation | `hermes plugins validate . --install-deps` | **Validation passed.** — no `private` core-import findings (exit 0) |
+| Plugin doctor | `hermes plugins doctor .` | exit 0; manifest **quixi 0.2.0**; registrations **18 tool(s)**, 0 hook(s); deps ERROR = documented bundled-python env fact, not a plugin defect |
+
+Version consistency: `pyproject.toml` 0.2.0 == `plugin.yaml` 0.2.0.
+
+## Historical summary — v0.1 follow-up pass (2026-12-21; kept for the record)
 
 | Suite | Command | Result |
 |---|---|---|
@@ -411,3 +426,214 @@ hermes-agent test venv has both) — unchanged by this pass, not a plugin defect
 Test-count delta: 142 → **159 passed** (+17 B2-closure tests, 0 removed).
 Production bugs found this pass: **none** (both `send()` failure handling and
 the MQTT-failure cleanup paths behaved exactly as specified under test).
+
+---
+
+## v0.2.0 verification (streaming TTS · barge-in · file transfer · Spixi parity) — 2026-12-22
+
+Scope of this pass: `tests/` + `scripts/` + `docs/VERIFICATION.md` only. No
+production module was edited; findings below are reported for Daedalus.
+Authority read first: `docs/PLAN-V0.2.md` (§I acceptance criteria) and
+`docs/SPIXI-FUNCTIONS-MATRIX.md`. Working tree under test: Daedalus slices
+1-3 uncommitted on `main` (adapter/config/tools/__init__/plugin.yaml/
+quixi_client/quixi_protocol/quixi_voice modified; streaming_tts.py,
+files_transfer.py, spixi_parity.py new).
+
+### New test assets (this pass)
+
+| File | Tests | Covers |
+|---|---|---|
+| `tests/test_v02_resample.py` | 25 | §A resample_pcm16 (8k/24k/44.1k/48k→16k lengths, odd-length trailing byte, stereo mean-downmix, int32/float32 defensive widths, clamp extremes, bad-rate raises), frame carry via group_frames (min-bytes rule, max-frame cap, custom bounds), paced_sleep cancel semantics |
+| `tests/test_v02_streaming_tts.py` | 18 | §A/§B adapter seam: supports/begin/write/finish/abort with fake REST + real libopus codec; paced type-21 batches; finish flushes tail; abort idempotent + drops late chunks + discards encoder carry (`codec._pending == b""`); no-call fallback (supports False / begin None); supersession of second begin; tts_active idle suppression (watchdog re-arm, hangup without second poke); R7 no-streaming-during-file-transfer; §B barge-in guard window, playback threshold rejects quiet audio, abort keeps call alive with NO type 31, interrupting utterance → VOICE MessageEvent with `quixi_barge_in=True` consumed once, legacy send_voice playback also barge-in capable |
+| `tests/test_v02_protocol.py` | 23 | §D dual-shape pack/parse for types 12/13/11/10/23 (PascalCase dict AND base64/raw binary), GUID-uid round trip + `bytes.fromhex(uid)` equivalence, ReactionMessage (34) incl. legal empty string, ChatStream (53) IxiBytes/IxiVarInt tags + mapped dict, message-id + avatar helpers, garbage tolerance (parsers return None, never raise) |
+| `tests/test_v02_files.py` | 25 | §D/E outbound state machine: header(12)→accept(13)→packet0→sequential RequestFileData(11) pulls→FileFullyReceived(23); belt-and-braces all-packets-requested completion; accept-timeout & overall-deadline failure cleanup; uid/sender mismatch immunity; refusals (empty/oversize/dir/path/symlink-traversal/cap); wait=true vs wait=false service semantics; manager-less degradation. §F inbound: offer policy (allowlist AND files_auto_accept; notify TEXT-only gating), `.ixipart` temp creation/preallocation/containment, sequential receive + dedup + out-of-order drop + last-chunk clamp, stall re-request budget, completion sends type 23 `bytes.fromhex(uid)`, collision `-N` rename, PHOTO/AUDIO/VIDEO/DOCUMENT mapping + small-text inline, deadline cleanup leaves no orphans, orphan sweep/reaper, disconnect shuts manager down |
+| `tests/test_v02_parity_tools.py` | 24 | §C quixi_end_call via DD-2 service bridge (no-adapter clean error JSON; connected → type 31; single/multi-call rules; timeout cancels future, loop survives) + §G parity: ChatStream accumulation → ONE final TEXT event (+ budget eviction), MsgRead/MsgReceived/MsgReaction/MsgDelete caches + debounced typing log surfaced via `quixi_message_events`, avatar cache magic-ext/size-gate/containment/symlink refusal, FriendStatusUpdate presence heuristics + bounds, LeaveConfirmed cache clearing, funds topics NOTIFICATION-ONLY TEXT with `quixi_funds` metadata, funds-audit AST/grep assertions of no transaction signing/broadcast paths, `send_typing` override contract (type-35 ping `data == b"\x00"`, REST failure swallowed, no-adapter silent no-op), all 18 tool schemas + plugin.yaml `provides_tools` parity, stdlib-only import-graph check of tools.py (AST), no-adapter fallbacks for every bridged tool |
+| `scripts/verify_v02_e2e.py` (new) | 37 checks | §H real-mqtt mock flow (mosquitto :1885 + mock REST :8102): provider-simulated streaming TTS → type-21 decode round trip (90 frames, 57600 B PCM, rms 5661); live barge-in abort over paho-published loud mic AppData (no type 31, writer stops cleanly, VOICE event with `quixi_barge_in=True`); outbound file drive over REST+MQTT (R7 decline while live, sequential pulls, byte-exact reconstruction, type-23 completion `fileFullyReceived`); inbound offer→notify→tool-bridge accept(13)→packets(clamp honored)→rename→type-23→PHOTO event; funds notification; end-call via tool bridge; clean disconnect |
+
+New-test delta: 159 → **274 passed** (+115 unit tests, 0 removed, 0 xfail).
+
+### Coverage map vs PLAN-V0.2 §I (A–H)
+
+- **(A) Streaming TTS** — resample/frame-carry/pacing: `test_v02_resample.py`; adapter seam + batch rules + tail flush + abort idempotence + fallback + idle suppression + R7 interleave guard: `test_v02_streaming_tts.py`.
+- **(B) Barge-in** — guard window/threshold, mid-playback abort (call stays active, no type 31, watchdog re-armed), interrupting-utterance VOICE dispatch with `quixi_barge_in=True`, legacy send_voice parity: `test_v02_streaming_tts.py` (+ live proof in `verify_v02_e2e.py`).
+- **(C) quixi_end_call** — bridge no-adapter error, type 31 on connect, AppEndSession cleanup: `test_v02_parity_tools.py` (+ e2e).
+- **(D) Protocol dual-shape** — `test_v02_protocol.py`.
+- **(E) Outbound files** — `test_v02_files.py` (incl. wait semantics).
+- **(F) Inbound files** — `test_v02_files.py` (policy, containment, clamp, receipts, rename, mapping, reaper).
+- **(G) Parity surface** — `test_v02_parity_tools.py` (events/avatar/presence/funds/typing/tools/schema/stdlib-only audit).
+- **(H) Real MQTT mock e2e** — `scripts/verify_v02_e2e.py` against vendored `tests/mock_quixi.py` (unmodified).
+
+### Commands & exact outputs (venv interpreter throughout)
+
+```
+$ /home/hermes/.hermes/hermes-agent/venv/bin/python -m pytest -q
+274 passed in 9.91s                                       (exit 0)
+
+$ ... /venv/bin/python scripts/verify_mock_e2e.py         # v0.1 flows, unchanged
+E2E RESULT: 22/22 checks passed                           (exit 0, ~10s)
+
+$ ... /venv/bin/python scripts/verify_v02_e2e.py          # NEW v0.2 mqtt flow
+V0.2 E2E RESULT: 37/37 checks passed                      (exit 0, ~9s)
+
+$ hermes plugins validate . --install-deps
+Validation passed.                                        (exit 0)
+  note: informational warning that scripts/verify_v02_e2e.py registers the
+  platform via gateway.platform_registry directly (standalone scripts cannot
+  use ctx.register); same pattern the pre-existing verify_mock_e2e.py uses.
+
+$ hermes plugins doctor .
+  manifest: quixi 0.1.0 (platform)
+  ERROR: Unsatisfied Python requirements in this runtime: paho-mqtt>=2.1,<3,
+  opuslib>=3.0.1,<4 — install and enable the plugin …        (exit 0)
+  registrations: 18 tool(s), 0 hook(s)      # was 7 at v0.1 — v0.2 tools registered
+```
+
+The doctor deps ERROR is the previously documented environment fact (bundled
+CLI python 3.14.9 lacks paho/opuslib; the mandated test venv has both) —
+unchanged, not a plugin defect. Total wall time for the full gauntlet ≈ 1 min
+(pytest ~10s + both e2e ~19s + validate/doctor), far under the 15-min budget.
+
+Suite stability: 274-green confirmed on ≥8 consecutive full-suite runs after
+the fix below; both e2e scripts green on repeat runs.
+
+### Findings for Daedalus (reported, NOT fixed in this pass)
+
+1. **`adapter.py:1254-1260` (+`:1331-1336`) — call state sticks in `"thinking"`
+   after `_process_utterance` completes.** Nothing resets `call.state` on the
+   success path; recovery happens only when the reply path restores it or the
+   180s `THINKING_SAFETY_S` safety net fires (`_safety_timeout`). Inbound frames
+   arriving between utterance completion and reply are dropped meanwhile.
+   Behavior is pinned (not blessed) by
+   `tests/test_v02_streaming_tts.py::test_state_stays_thinking_after_utterance_completion_finding`,
+   which will flip loudly if production starts resetting the state.
+2. **`config.py:70-71,263-266` — `file_packet_size` silently clamped.** Values
+   outside `[4096, 102400]` fall back to default 16384 with a logged warning.
+   Documented behavior, but it breaks naive small-packet test math (our e2e
+   files tests set the value post-parse to stay in-band). Flagging so the
+   clamp band is intentional for Spixi peers using smaller packets.
+3. **`quixi_protocol.py` ChatStream NULL-messageId edge:** a lone trailing
+   `0x00` truncates the buffer so the whole parse returns None (mid-buffer
+   `0x00` yields `b""`). `ParityTracker.chat_stream` treats None and `b""`
+   alike as uncorrelatable — acceptable, pinned in `test_v02_protocol.py`.
+4. **`streaming_tts.group_frames` batch-rule interaction:** with typical
+   encoded frame sizes the `BATCH_MAX_FRAMES=10` cap closes groups BEFORE the
+   `BATCH_MIN_BYTES=150` rule can accumulate (10×12B=120<150). Not a defect —
+   the cap is a latency bound — but the min-bytes rule is only observable when
+   the cap does not dominate; tests exercise both paths explicitly.
+
+Harness-transparency note: an intermittent `AttributeError` in
+`test_typing_outbound_override_contract` during this pass was root-caused to
+an edit-tool identifier corruption in the TEST file itself (`QuxiAdapter`,
+11 chars, instead of `QuixiAdapter`, 12 chars) — not a production issue and
+not test flakiness. Fixed; verified by codepoint dump of the source token and
+by repeated green runs. No fabricated results were used anywhere in this doc.
+
+### Real-testnet limitation (unchanged)
+
+Node A sync status was ~730k/988k blocks at last smoke; real-peer Spixi
+delivery cannot be exercised until sync completes. All v0.2 wire claims here
+are verified against the vendored mock (protocol-exact encodings) and unit
+seams, never against a live peer. `scripts/smoke_real_node.py` remains the
+read-only probe for when sync finishes.
+
+---
+
+## v0.2.0 pre-release regression refresh (Daedalus post-v0.2 fixes) — 2026-12-22
+
+Scope: `tests/` + this file only. Daedalus landed three fixes after the v0.2.0
+verification pass above (working tree, uncommitted on `main`):
+
+1. **streaming_tts private-core-import removal** — `streaming_tts.py` now
+   imports `StreamingTTSHandle` from the PUBLIC `gateway.platforms.base`
+   re-export (base.py:443) instead of the private `base_streaming_tts`
+   submodule, keeping `hermes plugins validate` free of private-core findings
+   while remaining the very same class object; a local duck-typed stand-in
+   preserves importability when the gateway stack is absent.
+2. **Teto MEDIUM-1** — `spixi_parity.py` `ParityTracker.chat_stream` assembly
+   byte cap `STREAM_BUF_MAX_BYTES = 1 MiB` counted in UTF-8 BYTES; an
+   over-cap part drops the whole stream record, logs a bounded
+   `chat_stream_dropped` audit event, and leaves a tombstone (`_dropped_streams`,
+   bounded by `EMITTED_FINALS_MAX`) that suppresses every later fragment/FINAL
+   for that id.
+3. **Teto MEDIUM-2** — `files_transfer.py` unaccepted inbound offers expire on
+   `OFFER_EXPIRE_S = 300.0`: `reap()` fails them TIMED_OUT and frees the
+   registry slot immediately (OFFERED records hold no temp file), without
+   touching young offers, RECEIVING transfers, outbound transfers, or the
+   §D.3 stall re-request branch.
+
+### New regression tests: `tests/test_v02_regression_fixes.py` (24 tests)
+
+Fix 1 (5): static AST scan proves NO production module (all 9 scanned) imports
+`base_streaming_tts`; positive check that `gateway.platforms.base` IS imported;
+fresh-interpreter subprocess probes — (A) clean import + `_CoreHandle is
+gateway.platforms.base.StreamingTTSHandle` identity + all five adapter seam
+methods callable, (B) with `gateway.platforms.base` blocked the module still
+imports via the local stand-in carrying `chat_id/audio_format/audible/aborted`
+and `group_frames` works; in-process adapter seam contract check (supports_*
+sync; begin/write/finish/abort coroutines).
+
+Fix 2 (7): default cap constant == 1 MiB; multi-byte CJK overflow drops the
+record + tombstones + audit event with exact `buffered_bytes` (character-count
+implementation would NOT drop at the same cap — the test distinguishes the
+two); single over-cap part drops immediately; exact-fit boundary (`== cap`)
+is accepted and a healthy under-cap stream emits its FINAL exactly once
+(duplicate-final guard intact); sequence dedup untouched with cap active;
+tombstone memory bounded by `EMITTED_FINALS_MAX`; one test crosses the REAL
+1 MiB default (65 × 16 KiB parts; boundary rule proven: 64 full parts fit
+exactly, the 65th drops) and the dropped-id FINAL stays suppressed.
+
+Fix 3 (4): `OFFER_EXPIRE_S == 300.0` constant; aged OFFER expires on reap →
+TIMED_OUT result mentioning expiry, slot released, late FileData/AcceptFile
+traffic for the dead uid ignored (no resurrection), tool-level accept reports
+"no pending offer", fresh offer reuses the slot; ONE reap pass leaves young
+OFFER + RECEIVING + outbound HEADER_SENT completely untouched (state/snapshot
+equality, live temps unchanged, exactly one temp present); stall re-request
+branch still fires next to the expiry branch (type-11 for packet N+1, stalls
+counter increments, record survives).
+
+Test-count delta: 274 → **298 passed** (+24 regression tests, 0 removed).
+Stability: regression file green 3× consecutively; full suite green repeatedly
+(298 passed in 13–15s runs).
+
+### Commands & exact outputs (this refresh)
+
+```
+$ /home/hermes/.hermes/hermes-agent/venv/bin/python -m pytest -q
+298 passed in 15.15s                                       (exit 0)
+
+$ ... /venv/bin/python scripts/verify_mock_e2e.py
+E2E RESULT: 22/22 checks passed                           (exit 0, ~7s)
+
+$ ... /venv/bin/python scripts/verify_v02_e2e.py
+V0.2 E2E RESULT: 37/37 checks passed                      (exit 0, ~9s)
+
+$ hermes plugins validate . --install-deps
+Validation passed.                                        (exit 0)
+  grep -ci "private" → 0   (the fix-1 finding is GONE; only the informational
+  Isolation note about standalone scripts calling platform_registry.register()
+  directly remains — same pattern as the pre-existing scripts, not a warning)
+
+$ hermes plugins doctor .
+  manifest: quixi 0.2.0 (platform)     # version bumped by Daedalus post-fix
+  ERROR: Unsatisfied Python requirements in this runtime: paho-mqtt>=2.1,<3,
+  opuslib>=3.0.1,<4 — …                                (exit 0)
+  registrations: 18 tool(s), 0 hook(s)
+```
+
+The doctor deps ERROR remains the documented environment fact (bundled CLI
+python 3.14.9 lacks paho/opuslib; the mandated test venv has both) — not a
+plugin defect. Version consistency checked: `pyproject.toml` 0.2.0 ==
+`plugin.yaml` 0.2.0.
+
+### Production bugs found this refresh: NONE
+
+All three fixes behave exactly as specified under adversarial testing:
+byte-vs-character counting, the ==cap boundary, tombstone suppression of
+later FINALs, tombstone/event-log bounding, TTL expiry slot release, late-wire
+immunity, coexistence of the expiry/stall/deadline branches in a single reap
+pass, and public-surface handle identity (same class object as core) all hold.
+No new findings reported for Daedalus this pass; the four findings from the
+v0.2.0 verification section above remain open for his disposition (thinking-
+state persistence `adapter.py:1254-1260`, packet-size clamp `config.py:70-71`,
+ChatStream null-id truncation edge, group_frames cap-vs-min-bytes interaction
+— decision recorded as LEAVE AS-IS in `streaming_tts.py:66-76` docstring).

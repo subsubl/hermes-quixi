@@ -88,6 +88,19 @@ def _normalize_sys_path() -> None:
 
 _normalize_sys_path()
 
+# Make the plugin directory importable as the package ``hermes_quixi`` so
+# sibling modules with relative imports (streaming_tts, files_transfer,
+# spixi_parity, ...) can be imported in tests without routing through
+# adapter.py. adapter.py reuses this exact entry when it creates its own
+# synthetic package (same name, same __path__), so module identity stays
+# single across tests.
+import types as _types  # noqa: E402
+
+if "hermes_quixi" not in sys.modules:
+    _pkg_mod = _types.ModuleType("hermes_quixi")
+    _pkg_mod.__path__ = [str(PLUGIN_ROOT)]
+    sys.modules["hermes_quixi"] = _pkg_mod
+
 # Hermetic tests: QUXI_* env vars would override config.extra (env-first).
 for _key in [k for k in os.environ if k.startswith("QUIXI_")]:
     del os.environ[_key]

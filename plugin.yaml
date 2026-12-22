@@ -1,7 +1,7 @@
 name: quixi
 label: QuIXI
 kind: platform
-version: "0.1.0"
+version: "0.2.0"
 description: >
   Chat with Hermes from the Spixi app and place/receive Spixi VoIP voice
   calls through your own QuIXI node (Ixian network). Text messages and
@@ -11,6 +11,15 @@ description: >
   into Hermes voice: incoming speech is transcribed (STT) and your reply
   is synthesized (TTS) and streamed back as opus frames — voice output
   uses an ffmpeg subprocess to decode audio files to 16 kHz PCM.
+
+  v0.2 adds clause-by-clause streaming TTS with barge-in interruption
+  during calls, bidirectional Spixi file transfer (inbound auto-accept
+  OFF by default; sanitized, containment-checked filenames; size caps),
+  and the Spixi parity surface: streamed chat (chatStream), typing,
+  read/received receipts, reactions, message delete, avatars, presence
+  and leave events behind a bounded, read-only event log. Funds and
+  transaction topics are notifications only — the plugin never
+  constructs, signs or sends transactions.
 
   Network disclosure: everything stays local by default (REST and MQTT on
   127.0.0.1); the Ixian/Spixi network itself is only reached by your QuIXI
@@ -33,6 +42,17 @@ provides_tools:
   - quixi_add_contact
   - quixi_accept_contact
   - quixi_remove_contact
+  - quixi_end_call
+  - quixi_send_file
+  - quixi_accept_file
+  - quixi_reject_file
+  - quixi_react
+  - quixi_delete_message
+  - quixi_send_typing
+  - quixi_mark_read
+  - quixi_send_chat_stream
+  - quixi_avatar
+  - quixi_message_events
 requires_env: []
 optional_env:
   - name: QUIXI_API_URL
@@ -78,6 +98,62 @@ optional_env:
   - name: QUIXI_VOICE_VAD_SILENCE_MS
     description: "Milliseconds of silence that end a spoken utterance (default 800)."
     prompt: "VAD silence duration in ms (default 800)"
+    password: false
+  - name: QUIXI_VOICE_VAD_THRESHOLD_PLAYBACK
+    description: "Voice-activity threshold for barge-in detection while TTS plays, int16 RMS (default 900; higher resists echo leakage from the peer's speakers)."
+    prompt: "Playback/barge-in VAD threshold (default 900)"
+    password: false
+  - name: QUIXI_VOICE_BARGE_IN_GUARD_S
+    description: "Seconds after our first outbound audio frame during which barge-in detection is suppressed — echo guard (default 0.25)."
+    prompt: "Barge-in echo-guard window in seconds (default 0.25)"
+    password: false
+  - name: QUIXI_VOICE_STREAMING_TTS
+    description: "Enable clause-by-clause streaming TTS during Spixi voice calls (default true; false = whole-file voice replies only)."
+    prompt: "Enable streaming TTS in calls? (true/false)"
+    password: false
+  - name: QUIXI_FILES_DIR
+    description: "Directory for received files (default <hermes home>/quixi-files; created mode 0700, symlinked dirs refused; filenames sanitized and containment-checked)."
+    prompt: "Received-files directory (default ~/.hermes/quixi-files)"
+    password: false
+  - name: QUIXI_FILES_AUTO_ACCEPT
+    description: "Automatically accept inbound file offers WITHOUT asking (default false; still requires the sender to be on QUIXI_ALLOWED_USERS — strangers are never auto-accepted)."
+    prompt: "Auto-accept allowlisted file offers? (true/false)"
+    password: false
+  - name: QUIXI_FILES_NOTIFY_OFFERS
+    description: "Emit a chat notification for inbound file offers / policy declines (default true)."
+    prompt: "Notify about file offers? (true/false)"
+    password: false
+  - name: QUIXI_MAX_INBOUND_FILE_MB
+    description: "Maximum accepted inbound file size in MiB (default 25; clamp 1..100)."
+    prompt: "Max inbound file size in MiB (default 25)"
+    password: false
+  - name: QUIXI_MAX_OUTBOUND_FILE_MB
+    description: "Maximum outbound file size in MiB (default 25; clamp 1..100)."
+    prompt: "Max outbound file size in MiB (default 25)"
+    password: false
+  - name: QUIXI_FILE_PACKET_SIZE
+    description: "Outbound file packet size in bytes (default 16384 — hex-URL-safe after doubling; clamp 4096..102400)."
+    prompt: "File packet size in bytes (default 16384)"
+    password: false
+  - name: QUIXI_FILE_ACCEPT_TIMEOUT_S
+    description: "Seconds to wait for a peer to accept an outbound file offer before failing (default 120)."
+    prompt: "Outbound accept timeout in seconds (default 120)"
+    password: false
+  - name: QUIXI_FILE_TRANSFER_TIMEOUT_S
+    description: "Overall per-transfer deadline in seconds (default 1800)."
+    prompt: "File transfer timeout in seconds (default 1800)"
+    password: false
+  - name: QUIXI_FILE_STALL_TIMEOUT_S
+    description: "Seconds without progress before an inbound transfer re-requests the stalled packet (default 60; max 5 retries)."
+    prompt: "Inbound stall timeout in seconds (default 60)"
+    password: false
+  - name: QUIXI_MAX_ACTIVE_TRANSFERS
+    description: "Concurrent tracked transfers per direction before new ones are declined (default 4)."
+    prompt: "Max concurrent file transfers (default 4)"
+    password: false
+  - name: QUIXI_SPIXI_EVENTS_MAX
+    description: "Size bound of the Spixi-parity event log behind quixi_message_events (receipts/reactions/typing/presence/funds notices; default 200; clamp 10..10000)."
+    prompt: "Parity event-log size (default 200)"
     password: false
   - name: QUIXI_VOICE_MIN_SPEECH_MS
     description: "Minimum voiced speech duration in ms for an utterance; shorter blips are discarded (default 300)."

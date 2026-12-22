@@ -1,4 +1,4 @@
-# quixi — Spixi / Ixian chat and voice calls for Hermes
+# quixi — Spixi / Ixian chat, voice calls and files for Hermes
 
 Hermes platform plugin (`kind: platform`) that bridges the **Spixi** messenger (the phone
 client of the **Ixian** S2 network) to Hermes Agent through a local **QuIXI** node.
@@ -6,9 +6,15 @@ client of the **Ixian** S2 network) to Hermes Agent through a local **QuIXI** no
 - **Text chat**: message Hermes from the Spixi app on your phone; Hermes replies into your
   Spixi chats. Hermes can also send messages to your Spixi contacts.
 - **Voice calls**: Spixi VoIP calls are answered by Hermes — incoming speech is transcribed
-  (STT) and Hermes' reply is synthesized (TTS) and spoken back into the call as Opus audio.
-- **Tools**: seven `quixi_*` tools for node status, contacts and messaging, usable from any
-  Hermes session.
+  (STT) and Hermes' reply is synthesized (TTS) and spoken back into the call as Opus audio,
+  clause-by-clause (**streaming TTS**), with **barge-in**: speak over the reply to interrupt it.
+- **File transfer (v0.2)**: send local files to Spixi contacts and receive files from them.
+  Inbound offers are never silently accepted — auto-accept is **off** by default.
+- **Spixi parity (v0.2)**: streamed chat text, typing indicators, read/received receipts,
+  reactions, message delete, avatar caching, presence/leave events — plus funds
+  notifications only (the plugin never signs or sends transactions).
+- **Tools**: eighteen `quixi_*` tools (status, contacts, messaging, calls, files, parity),
+  usable from any Hermes session.
 
 The plugin talks to a QuIXI node you run yourself (REST out, MQTT in). No changes to QuIXI or
 Spixi are required, and no data goes to the plugin author.
@@ -28,12 +34,13 @@ Spixi are required, and no data goes to the plugin author.
                                                                                                               ▼
                                                                                                    Hermes "quixi" plugin
                                                                                                    ├─ QuixiAdapter (BasePlatformAdapter)
-                                                                                                   │    ├─ text:  MQTT Chat ──► Hermes turn ──► REST /sendChatMessage
-                                                                                                   │    └─ voice: AppRequest/AppData ──► Opus decode ──► VAD ──► WAV ──► STT
-                                                                                                   │             Hermes reply ──► TTS ──► Opus encode ──► /sendSpixiMessage (type 21)
-                                                                                                   └─ tools: quixi_status, quixi_contacts, quixi_send_message,
-                                                                                                          quixi_get_messages, quixi_add_contact,
-                                                                                                          quixi_accept_contact, quixi_remove_contact
+                                                                                                   │    ├─ text:  MQTT Chat ──► Hermes turn ──► REST /sendChatMessage (+ chatStream)
+                                                                                                   │    ├─ voice: AppRequest/AppData ──► Opus decode ──► VAD ──► WAV ──► STT
+                                                                                                   │             Hermes reply ──► streaming TTS ──► Opus encode ──► type 21, paced
+                                                                                                   │    ├─ files: FileHeader/AcceptFile/RequestFileData/FileData ⇄ types 12/13/11/10/23
+                                                                                                   └─ tools: 18× quixi_* — status/contacts/messaging, end_call,
+                                                                                                          send/accept/reject_file, react, send_typing, mark_read,
+                                                                                                          delete_message, send_chat_stream, avatar, message_events
 ```
 
 Inbound is push (MQTT topics published by QuIXI); outbound is always REST (QuIXI is
@@ -101,6 +108,20 @@ the profile's `config.extra` key is the fallback; otherwise the default below ap
 | `QUIXI_VOICE_VAD_SILENCE_MS` | `800` | Silence duration (ms) that ends a spoken utterance. Clamped to 0–10000. |
 | `QUIXI_VOICE_MIN_SPEECH_MS` | `300` | Minimum speech duration (ms) before an utterance counts. Clamped to 0–10000. |
 | `QUIXI_VOICE_MAX_UTTERANCE_S` | `30` | Maximum utterance length (s) before forced finalization. Clamped to 1–300. |
+| `QUIXI_VOICE_VAD_THRESHOLD_PLAYBACK` | `900` | Barge-in playback VAD threshold (int16 RMS, clamped 0–32767). Higher than the utterance threshold to resist echo leakage from the peer's speakers (the Spixi link has no echo cancellation). |
+| `QUIXI_VOICE_BARGE_IN_GUARD_S` | `0.25` | Seconds after our first outbound audio frame during which barge-in detection is suppressed — echo guard (clamped 0–10). |
+| `QUIXI_VOICE_STREAMING_TTS` | `true` | Clause-by-clause streaming TTS during calls; `false` = whole-file voice replies only. |
+| `QUIXI_FILES_DIR` | `<hermes home>/quixi-files` | Download directory for received files (`$HERMES_HOME` or `~/.hermes`). Created mode 0700; symlinked dirs refused; filenames sanitized and containment-checked. |
+| `QUIXI_FILES_AUTO_ACCEPT` | `false` | Auto-accept inbound file offers WITHOUT asking. Still requires the sender to be allowlisted — strangers are never auto-accepted even when true. |
+| `QUIXI_FILES_NOTIFY_OFFERS` | `true` | Emit a chat notification for inbound file offers / policy declines. |
+| `QUIXI_MAX_INBOUND_FILE_MB` | `25` | Maximum accepted inbound file size in MiB (clamped 1–100). |
+| `QUIXI_MAX_OUTBOUND_FILE_MB` | `25` | Maximum outbound file size in MiB (clamped 1–100). |
+| `QUIXI_FILE_PACKET_SIZE` | `16384` | Outbound file packet size in bytes (clamped 4096–102400). 16 KiB keeps the hex-encoded REST URL small (~33 KB). |
+| `QUIXI_FILE_ACCEPT_TIMEOUT_S` | `120` | Seconds to wait for a peer to accept an outbound offer (clamped 1–86400). |
+| `QUIXI_FILE_TRANSFER_TIMEOUT_S` | `1800` | Overall per-transfer deadline in seconds (clamped 30–86400). |
+| `QUIXI_FILE_STALL_TIMEOUT_S` | `60` | Seconds without progress before an inbound transfer re-requests the stalled packet; max 5 retries (clamped 5–3600). |
+| `QUIXI_MAX_ACTIVE_TRANSFERS` | `4` | Concurrent tracked transfers per direction before new ones are declined (clamped 1–64). |
+| `QUIXI_SPIXI_EVENTS_MAX` | `200` | Size bound of the Spixi-parity event log behind `quixi_message_events` (clamped 10–10000). |
 | `QUIXI_HOME_CHANNEL` | *(empty)* | Default contact (base58 address) for unsolicited/cron delivery. |
 
 Out-of-range values for the clamped numeric settings fall back to their documented defaults
@@ -172,7 +193,7 @@ Spixi side).
 
 ## Tools
 
-Seven tools, available from any Hermes session (toolset `quixi`):
+Eighteen tools, available from any Hermes session (toolset `quixi`):
 
 | Tool | Kind | Description |
 |---|---|---|
@@ -183,9 +204,23 @@ Seven tools, available from any Hermes session (toolset `quixi`):
 | `quixi_add_contact` | write | Send a contact request to an address (`/addContact`). |
 | `quixi_accept_contact` | write | Accept a pending contact request (`/acceptContact`). |
 | `quixi_remove_contact` | write | Remove a contact (`/removeContact`). |
+| `quixi_end_call` | write | Hang up an active Spixi VoIP call (type 31). Omit `address` to end the only active call; with several active, the error lists them. |
+| `quixi_send_file` | write | Send a local file to a contact. `address`, `path` (absolute) required; [`channel`=0]; [`wait`=false] returns the transfer uid immediately, `wait=true` blocks until done → `{success, uid, bytes, packets, duration_s}`. Requires the quixi platform to be connected. |
+| `quixi_accept_file` | write | Accept a pending inbound file offer: `address`, `uid` (from the offer notification). Non-blocking. |
+| `quixi_reject_file` | write | Locally decline a pending inbound offer: `address`, `uid`. The Spixi protocol has no wire-level reject. |
+| `quixi_react` | write | React to an incoming message (type 34): `address`, `message_id` (hex or base64 of the raw id bytes), `reaction` (e.g. 👍 or `'liked'`). |
+| `quixi_delete_message` | write | Request deletion of one of YOUR OWN sent messages (type 33, best-effort wire shape): `address`, `message_id`. |
+| `quixi_send_typing` | write | One-shot typing-indicator ping (type 35; the peer shows "typing…" ~5 s): `address`. The gateway already sends these automatically during agent turns. |
+| `quixi_mark_read` | write | Mark an incoming message as read (type 8): `address`, `message_id`. |
+| `quixi_send_chat_stream` | write | Send text over the Spixi STREAM channel (type 53) via `/sendChatStreamMessage`: `address`, `message`, [`channel`=0], [`message_id`], [`sequence`] (auto when omitted), [`is_stream`=false marks an unfinished stream]. Prefer `quixi_send_message` for ordinary DMs. |
+| `quixi_avatar` | read | Show locally-cached avatar info `{path, ext, size, ts}` for a peer (`address`). Avatars arrive over MQTT when the peer publishes one; there is no REST fetch endpoint. |
+| `quixi_message_events` | read | Read-only view of the bounded parity event cache: read/received receipts, reactions, deletes, typing pings, presence updates, avatar caches, funds notifications, finalized streamed chats. Optional `address` filter; `limit` (default 20, max 200). Never triggers an agent turn. |
 
-Write tools go through Hermes' normal tool-approval flow. Tools use the same
-`QUIXI_API_URL` / `QUIXI_API_USER` / `QUIXI_API_PASSWORD` configuration as the adapter.
+Write tools go through Hermes' normal tool-approval flow. The original seven tools talk REST
+directly with the same `QUIXI_API_URL` / `QUIXI_API_USER` / `QUIXI_API_PASSWORD` configuration
+as the adapter; the v0.2 call/file/parity tools route through the connected adapter via a
+stdlib-only service bridge (`tools.py` imports no adapter code) and return a clean error JSON
+when the platform is not connected.
 
 ## Voice calls
 
@@ -208,17 +243,46 @@ Call flow (Spixi VoIP ⇄ Hermes):
    with no inbound audio for 120 s (and no thinking/TTS in progress) is hung up
    automatically with `appEndSession` (type 31).
 5. Your reply: with `voice.auto_tts: true` (or `/voice on` for that chat), Hermes
-   synthesizes TTS; the plugin converts the audio with ffmpeg to 16 kHz PCM, encodes Opus,
-   and streams it back into the call paced at 20 ms/frame. The text reply is also sent as a
-   normal Spixi chat message.
-6. Hangup: either side sends `appEndSession` (type 31); the plugin tears down call state and
-   cancels timers. On plugin/gateway disconnect it sends hangup for every active call
-   (best effort).
+   synthesizes TTS. With a streaming-capable provider (and `QUIXI_VOICE_STREAMING_TTS` not
+   `false`), speech begins after the FIRST clause: provider audio is resampled to 16 kHz mono,
+   encoded as 20 ms Opus frames, batched (≥150 B, ≤10 frames) and streamed back into the call
+   paced at 20 ms/frame. If streaming fails before the first audible chunk, the whole-file path
+   takes over unchanged (ffmpeg → PCM → Opus). The text reply is also sent as a normal Spixi
+   chat message.
+6. Barge-in (v0.2): speak while Hermes is replying to interrupt it. A dedicated playback VAD
+   (higher threshold, `QUIXI_VOICE_VAD_THRESHOLD_PLAYBACK`, default 900) watches for sustained
+   speech after a 0.25 s echo-guard window (`QUIXI_VOICE_BARGE_IN_GUARD_S`); detection aborts
+   playback within one pacing slice — the call stays ALIVE (no hangup) — and your utterance is
+   dispatched as a VOICE message annotated `quixi_barge_in`. Caveat: the Spixi link is
+   half-duplex with NO echo cancellation, so your speaker audio can leak into your mic and
+   self-trigger barge-in — **headphones are recommended**; raise the playback threshold or the
+   guard window if it misfires.
+7. Ending a call: say "hang up" / "goodbye" / "stop" — the agent ends the call with the
+   `quixi_end_call` tool (see the honest limitation below). Either side sending
+   `appEndSession` (type 31) tears down call state and cancels timers; on plugin/gateway
+   disconnect the plugin sends hangup for every active call (best effort). An idle call (no
+   inbound audio for 120 s, nothing playing or thinking) is hung up automatically.
 
-Limitations (v0.1):
+### Ending calls by voice — honest limitation (stop phrase)
+
+There is **no deterministic stop-phrase interception**: Hermes' gateway platform path has no
+stop-phrase hook (transcription happens gateway-side before dispatch; the CLI voice mode's
+`voice.stop_phrases` does not apply to platforms), and the adapter never sees transcripts
+before they are dispatched. What v0.2 ships instead (PLAN-V0.2 §C "Option A"): the
+`quixi_end_call` tool plus a hint logged at call accept, letting the agent hang up when the
+caller says "stop"/"hang up"/"goodbye" from transcript semantics. A proper platform-level
+stop-phrase hook is the upstream fix ("Option B", tracked in `docs/PLAN-V0.2.md` as a Hermes
+core feature request — not implemented here).
+
+Limitations:
 
 - 1:1 calls only; one active call per peer; group calls not supported.
-- Turn-based conversation via VAD — no barge-in/interruption while the agent thinks.
+- Barge-in works during TTS playback; interrupting while the agent is *thinking* (before any
+  audio plays) is still not supported — those mic frames are dropped.
+- Half-duplex echo: no echo cancellation on the Spixi link (see the barge-in caveat above;
+  headphones recommended).
+- Streaming TTS needs a streaming-capable provider; otherwise (or with
+  `QUIXI_VOICE_STREAMING_TTS=false`) replies use the whole-file path.
 - Opus codec only (that is what Spixi offers); 16 kHz mono.
 - Voice calls require `opuslib` + system `libopus` and `ffmpeg`; if missing, calls are
   rejected and text chat continues to work.
@@ -227,6 +291,83 @@ Limitations (v0.1):
 - Resource limits: at most **4 concurrent active calls**; the inbound MQTT event queue is
   bounded (1000 events, drop-on-full) and the nickname/channel caches are bounded, so a flood
   of events or calls cannot grow memory without limit.
+
+## File transfer (v0.2)
+
+Bidirectional Spixi file transfer between you and Hermes, using the native Spixi protocol
+(`fileHeader` 12 → `acceptFile` 13 → sequential `fileData` 10 / `requestFileData` 11 pulls →
+`fileFullyReceived` 23 receipt) over the same REST/MQTT paths as chat and calls.
+
+**Sending** (`quixi_send_file`; requires the quixi platform connected): the peer accepts the
+offer in their Spixi client, then the plugin serves strictly sequential packet pulls.
+`wait=false` (default) returns the transfer uid immediately; `wait=true` blocks until
+completion and returns `{success, uid, bytes, packets, duration_s}`. A peer that never accepts
+surfaces as an accept timeout — the protocol has no wire-level reject.
+
+**Receiving**: an inbound offer is logged and (by default) announced in chat; nothing is
+written to disk until it is accepted — via `quixi_accept_file` (address + uid from the
+notification), or automatically ONLY when `QUIXI_FILES_AUTO_ACCEPT=true` **and** the sender is
+allowlisted. Auto-accept defaults to **false**, and strangers are never auto-accepted even
+when it is true. Completed files are mapped to chat media by content sniffing then extension
+(image → photo, video → video, audio → audio/voice-note, everything else → document); small
+text files (.txt/.md/.csv/.json/.log, ≤64 KiB) additionally attach their contents inline so
+the agent can read them directly. Received files are inert data — never executed.
+
+**Limits & defaults** (all configurable — see the table above):
+
+- Size gates: 25 MiB max per file in each direction (`QUIXI_MAX_INBOUND_FILE_MB` /
+  `QUIXI_MAX_OUTBOUND_FILE_MB`, clamped 1–100).
+- Outbound packets: 16384 B (`QUIXI_FILE_PACKET_SIZE`, clamped 4096–102400) — small enough
+  that the hex-encoded REST URL stays around ~33 KB. Declared peer packet sizes are
+  sanity-capped at 1 MiB.
+- Timeouts: accept 120 s (`QUIXI_FILE_ACCEPT_TIMEOUT_S`), overall 1800 s
+  (`QUIXI_FILE_TRANSFER_TIMEOUT_S`), inbound stall re-request after 60 s
+  (`QUIXI_FILE_STALL_TIMEOUT_S`, max 5 retries — mirrors Spixi's own recovery).
+- Concurrency: up to 4 tracked transfers per direction (`QUIXI_MAX_ACTIVE_TRANSFERS`).
+- Offer expiry: an inbound offer nobody accepts expires after 300 s and frees its registry
+  slot — independently of the 1800 s overall transfer deadline (young offers, active
+  receiving transfers and outbound drives are unaffected).
+- Storage safety: filenames sanitized (basename only; separators, `.`/`..`, control chars
+  rejected; ≤128 chars) and every final path containment-checked under `QUIXI_FILES_DIR`
+  (created mode 0700; a symlinked directory is refused); collisions get a `-N` suffix.
+  Downloads land in a preallocated `*.ixipart` temp that is renamed on completion and deleted
+  on ANY failure/timeout/cancel/disconnect; a connect-time sweep removes orphan temps older
+  than 24 h. Handlers match transfer uid **and** sender address, so a guessed GUID cannot
+  steer someone else's transfer.
+
+## Spixi parity features (v0.2)
+
+Beyond chat/calls/files, the plugin surfaces the rest of the Spixi protocol where it is
+meaningful for a bot:
+
+- **Streamed chat text** — `quixi_send_chat_stream` sends via `/sendChatStreamMessage`
+  (type 53; QuIXI auto-sequences parts); inbound streams accumulate per message id and land
+  as ONE final text event. Each inbound assembly is capped at 1 MiB of buffered UTF-8 text —
+  a stream exceeding the cap is dropped (warning logged, bounded audit event recorded), and
+  a tombstone ensures its later fragments/finals can never resurrect as a message.
+- **Typing indicators** — type 35 pings both ways: the gateway sends them automatically during
+  agent turns; inbound typing is debounced into the event log.
+- **Receipts** — read/received acknowledgements (types 8/9) annotate previously sent messages;
+  `quixi_mark_read` acknowledges inbound messages.
+- **Reactions** — type 34: react to incoming messages (`quixi_react`, emoji or short text);
+  inbound reactions are cached and logged.
+- **Delete** — deletions of your own sent messages are requested via `quixi_delete_message`
+  (best-effort wire shape) and inbound delete notices are honored locally.
+- **Avatars** — peer-published avatars (type 24, <500 KB) are cached with magic-byte extension
+  sniffing, size gating and path containment; `quixi_avatar` reports `{path, ext, size, ts}`.
+- **Presence & leave** — `FriendStatusUpdate` heuristics feed contact state; `LeaveConfirmed`
+  clears that contact's caches.
+- **Funds (notification-only, hard rule)** — payment/transaction topics (sentFunds,
+  requestFunds, transaction*, …) render purely as notifications with transaction ids. The
+  plugin NEVER constructs, signs or broadcasts a transaction, treats instruction fields as
+  untrusted data, and no configuration can enable sending.
+- Everything above is observable read-only through `quixi_message_events` (bounded log,
+  `QUIXI_SPIXI_EVENTS_MAX`, default 200 entries).
+
+Not supported (ignored inbound, never emitted): legacy call codes 14–17, key-exchange internals
+(keys/keys2), msgReport, secureConnection 50/51, reserved 0xF0–0xFF, botGetMessages,
+createGroup. Group chats are deferred to a later version (wire fields are parsed, but v0.2
+behavior is DM-only). Full code-by-code matrix: `docs/SPIXI-FUNCTIONS-MATRIX.md`.
 
 ## Security & privacy
 
@@ -246,9 +387,21 @@ Disclosures (what runs on your machine and where data goes):
   non-loopback broker is refused outright: `connect()` returns False with a clear error and
   performs no network I/O.
 - **Subprocess**: `ffmpeg` is invoked as a local subprocess on TTS audio files (conversion
-  to 16 kHz PCM for the voice path). No shell is used; arguments are passed as an argv list.
+  to 16 kHz PCM for the whole-file voice path; the streaming-TTS path receives PCM directly
+  and needs no conversion). No shell is used; arguments are passed as an argv list, and
+  option-like filenames are resolved to absolute paths so they can never be interpreted as
+  ffmpeg flags.
 - **Wallet**: the plugin never reads `ixian.wal` or any key material; it only calls the
   QuIXI REST API (address/balance queries included).
+- **Files (v0.2)**: inbound file offers are never silently accepted (explicit tool accept, or
+  auto-accept only for allowlisted senders with `QUIXI_FILES_AUTO_ACCEPT=true` — default
+  false); filenames are sanitized and containment-checked under `QUIXI_FILES_DIR` (mode 0700,
+  symlinked dirs refused); size gates + preallocated temps bound disk usage; uid+sender
+  matching prevents cross-transfer steering; completed files are inert data (display-only
+  media mapping, ≤64 KiB text attachments).
+- **Funds (v0.2)**: payment/transaction topics are rendered as notifications only — no
+  transaction is ever constructed, signed or broadcast, and no configuration can enable
+  sending.
 - **Contacts**: inbound contact requests are never auto-accepted. Outgoing contact requests
   only happen via the explicit `quixi_add_contact` tool (approval-gated).
 - **Calls**: VoIP calls are auto-answered only for explicitly allowlisted contacts
@@ -289,6 +442,10 @@ Disclosures (what runs on your machine and where data goes):
 - **Mainnet: messages not delivered / wallet balance errors** — Spixi stream data on
   mainnet may require IXI balance; check with `quixi_status`. Testnet is free — use it for
   testing.
+- **File transfer stalls or fails** — the peer must accept the offer in their Spixi client
+  (there is no wire-level reject; a vanished peer looks like an accept timeout). Check the
+  size caps (`QUIXI_MAX_*_FILE_MB`), clamp warnings in the log, and that the quixi platform
+  is connected — file/parity tools route through the adapter.
 
 ## Development & tests
 
@@ -297,16 +454,27 @@ Unit tests run **without** a live QuIXI node or broker (mocked REST, injected MQ
 ```bash
 cd hermes-quixi
 ~/.hermes/hermes-agent/venv/bin/python -m pytest -q     # Hermes venv python (imports Hermes modules)
+~/.hermes/hermes-agent/venv/bin/python scripts/verify_mock_e2e.py   # v0.1 mock e2e, 22 checks (local mosquitto :1885)
+~/.hermes/hermes-agent/venv/bin/python scripts/verify_v02_e2e.py    # v0.2 mock e2e, 37 checks (streaming TTS/barge-in/files/parity)
 hermes plugins validate . --install-deps                 # manifest + security scan + deps
 hermes plugins doctor .                                  # load check
 ```
 
+Current suite status (2026-12-22): **298 unit/integration tests passed**; mock end-to-end
+harnesses: `scripts/verify_mock_e2e.py` → **22/22** (v0.1 flows, unchanged) and
+`scripts/verify_v02_e2e.py` → **37/37** (streaming TTS decode round trip, live barge-in abort,
+file transfers both directions over real MQTT, parity surface). Exact outputs:
+`docs/VERIFICATION.md`.
+
 Repository layout: `plugin.yaml` (manifest), `__init__.py` (registration), `adapter.py`
-(QuixiAdapter), `config.py`, `quixi_protocol.py` (REST/MQTT payload codecs),
-`quixi_voice.py` (Opus framing, VAD, WAV helpers), `quixi_client.py` (REST client),
-`tools.py` (import-light tool registration), `tests/` (audio fixtures and the mock QuIXI
-node are vendored in-repo; the Hermes core checkout is auto-resolved via `$HERMES_AGENT_DIR`
-or standard locations — no machine-specific paths).
+(QuixiAdapter), `config.py`, `quixi_protocol.py` (REST/MQTT payload codecs incl. the
+file-transfer wire formats), `quixi_voice.py` (Opus framing, VAD, WAV helpers, resampler),
+`streaming_tts.py` (gateway streaming-TTS seam + frame batching), `files_transfer.py`
+(inbound/outbound file state machines, sanitization, reaper), `spixi_parity.py` (bounded
+parity event tracker), `quixi_client.py` (REST client), `tools.py` (stdlib-only tool
+registration + service bridge), `tests/` + `scripts/` (audio fixtures and the mock QuIXI node
+are vendored in-repo; the Hermes core checkout is auto-resolved via `$HERMES_AGENT_DIR` or
+standard locations — no machine-specific paths).
 
 ## License
 

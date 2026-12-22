@@ -6,6 +6,16 @@ Defaults (spec): ``QUIXI_API_URL=http://127.0.0.1:8001``, ``QUIXI_API_USER=""``,
 ``QUIXI_VOICE_ENABLED=true``, ``QUIXI_VOICE_VAD_THRESHOLD=600`` (int16 RMS),
 ``QUIXI_VOICE_VAD_SILENCE_MS=800``, ``QUIXI_VOICE_MIN_SPEECH_MS=300``,
 ``QUIXI_VOICE_MAX_UTTERANCE_S=30``, ``QUIXI_HOME_CHANNEL=""``.
+v0.2 voice rows: ``QUIXI_VOICE_VAD_THRESHOLD_PLAYBACK=900`` (barge-in playback probe),
+``QUIXI_VOICE_BARGE_IN_GUARD_S=0.25`` (echo-guard window), ``QUIXI_VOICE_STREAMING_TTS=true``
+(clause-by-clause streaming TTS during calls; false => whole-file replies only).
+v0.2 file-transfer rows: ``QUIXI_FILES_DIR`` (default <hermes home>/quixi-files),
+``QUIXI_FILES_AUTO_ACCEPT=false``, ``QUIXI_FILES_NOTIFY_OFFERS=true``,
+``QUIXI_MAX_INBOUND/OUTBOUND_FILE_MB=25`` (clamp 1..100), ``QUIXI_FILE_PACKET_SIZE=16384``
+(clamp 4096..102400), ``QUIXI_FILE_ACCEPT_TIMEOUT_S=120``,
+``QUIXI_FILE_TRANSFER_TIMEOUT_S=1800``, ``QUIXI_FILE_STALL_TIMEOUT_S=60``,
+``QUIXI_MAX_ACTIVE_TRANSFERS=4``, ``QUIXI_SPIXI_EVENTS_MAX=200`` (clamp 10..10000;
+size of the parity event log behind ``quixi_message_events``).
 
 Resolution uses the public ``extra_or_secret`` helper: profile ``config.extra`` keys and the
 ``QUIXI_*`` env vars feed one value per key, with guarded bool/int parsing.
@@ -14,6 +24,7 @@ Resolution uses the public ``extra_or_secret`` helper: profile ``config.extra`` 
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,6 +46,42 @@ VAD_THRESHOLD_MIN, VAD_THRESHOLD_MAX = 0, 32767
 VAD_SILENCE_MS_MIN, VAD_SILENCE_MS_MAX = 0, 10000
 MIN_SPEECH_MS_MIN, MIN_SPEECH_MS_MAX = 0, 10000
 MAX_UTTERANCE_S_MIN, MAX_UTTERANCE_S_MAX = 1, 300
+
+# v0.2 real-time-voice settings (PLAN-V0.2 §A/§B; same M2-row bounded parsing).
+DEFAULT_VAD_THRESHOLD_PLAYBACK = 900  # higher than the utterance VAD: resists echo leakage
+VAD_THRESHOLD_PLAYBACK_MIN, VAD_THRESHOLD_PLAYBACK_MAX = 0, 32767
+DEFAULT_BARGE_IN_GUARD_S = 0.25  # suppress barge-in this long after our first outbound frame
+BARGE_IN_GUARD_S_MIN, BARGE_IN_GUARD_S_MAX = 0.0, 10.0
+DEFAULT_STREAMING_TTS_ENABLED = True  # streaming stays on whenever a call + provider allow it
+
+# v0.2 file-transfer settings (PLAN-V0.2 §D; M2-row bounded parsing + warnings).
+def _default_files_dir() -> str:
+    """``<hermes home>/quixi-files`` — HERMES_HOME when set, else ~/.hermes (stdlib-only;
+    mirrors gateway.config's get_hermes_home convention without importing hermes_cli)."""
+    home = os.environ.get("HERMES_HOME") or os.path.join(os.path.expanduser("~"), ".hermes")
+    return os.path.join(home, "quixi-files")
+
+
+DEFAULT_FILES_DIR = _default_files_dir()
+DEFAULT_FILES_AUTO_ACCEPT = False  # NEVER silent-auto-accept from strangers (policy gate)
+DEFAULT_FILES_NOTIFY_OFFERS = True
+FILE_MB_MIN, FILE_MB_MAX = 1, 100  # size-gate bounds (MiB) for both directions
+DEFAULT_MAX_FILE_MB = 25
+FILE_PACKET_SIZE_MIN, FILE_PACKET_SIZE_MAX = 4096, 102400  # post-P0 hex-URL-safe default
+DEFAULT_FILE_PACKET_SIZE = 16384
+FILE_ACCEPT_TIMEOUT_MIN, FILE_ACCEPT_TIMEOUT_MAX = 1, 86400
+DEFAULT_FILE_ACCEPT_TIMEOUT_S = 120
+FILE_TRANSFER_TIMEOUT_MIN, FILE_TRANSFER_TIMEOUT_MAX = 30, 86400
+DEFAULT_FILE_TRANSFER_TIMEOUT_S = 1800
+FILE_STALL_TIMEOUT_MIN, FILE_STALL_TIMEOUT_MAX = 5, 3600
+DEFAULT_FILE_STALL_TIMEOUT_S = 60
+MAX_ACTIVE_TRANSFERS_MIN, MAX_ACTIVE_TRANSFERS_MAX = 1, 64
+DEFAULT_MAX_ACTIVE_TRANSFERS = 4  # per-direction registry cap (PLAN D.2.6 / D.3.5 unified)
+
+# v0.2 slice 3 (Spixi parity): bounded event-log size for receipts/reactions/typing/
+# presence/funds notifications surfaced by quixi_message_events (M2-row parsing).
+DEFAULT_SPIXI_EVENTS_MAX = 200
+SPIXI_EVENTS_MAX_MIN, SPIXI_EVENTS_MAX_MAX = 10, 10000
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
@@ -79,6 +126,20 @@ def as_bounded_int(value: Any, default: int, low: int, high: int, label: str) ->
     return parsed
 
 
+def as_bounded_float(value: Any, default: float, low: float, high: float, label: str) -> float:
+    """Float twin of :func:`as_bounded_int`: invalid/out-of-range => ``default`` + warning."""
+    try:
+        parsed = float(str(value).strip())
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("quixi: %s=%r is not a number — using default %g", label, value, default)
+        return default
+    if not low <= parsed <= high:
+        logger.warning("quixi: %s=%g outside [%g, %g] — using default %g",
+                       label, parsed, low, high, default)
+        return default
+    return parsed
+
+
 @dataclass
 class QuixiSettings:
     """Fully resolved QuIXI platform settings."""
@@ -95,6 +156,20 @@ class QuixiSettings:
     vad_silence_ms: int = DEFAULT_VAD_SILENCE_MS
     min_speech_ms: int = DEFAULT_MIN_SPEECH_MS
     max_utterance_s: int = DEFAULT_MAX_UTTERANCE_S
+    vad_threshold_playback: int = DEFAULT_VAD_THRESHOLD_PLAYBACK
+    barge_in_guard_s: float = DEFAULT_BARGE_IN_GUARD_S
+    streaming_tts_enabled: bool = DEFAULT_STREAMING_TTS_ENABLED
+    files_dir: str = DEFAULT_FILES_DIR
+    files_auto_accept: bool = DEFAULT_FILES_AUTO_ACCEPT
+    files_notify_offers: bool = DEFAULT_FILES_NOTIFY_OFFERS
+    max_inbound_file_mb: int = DEFAULT_MAX_FILE_MB
+    max_outbound_file_mb: int = DEFAULT_MAX_FILE_MB
+    file_packet_size: int = DEFAULT_FILE_PACKET_SIZE
+    file_accept_timeout_s: int = DEFAULT_FILE_ACCEPT_TIMEOUT_S
+    file_transfer_timeout_s: int = DEFAULT_FILE_TRANSFER_TIMEOUT_S
+    file_stall_timeout_s: int = DEFAULT_FILE_STALL_TIMEOUT_S
+    max_active_transfers: int = DEFAULT_MAX_ACTIVE_TRANSFERS
+    spixi_events_max: int = DEFAULT_SPIXI_EVENTS_MAX
     home_channel: str = ""
 
     @classmethod
@@ -151,6 +226,74 @@ class QuixiSettings:
             read("max_utterance_s", "QUIXI_VOICE_MAX_UTTERANCE_S", DEFAULT_MAX_UTTERANCE_S),
             DEFAULT_MAX_UTTERANCE_S, MAX_UTTERANCE_S_MIN, MAX_UTTERANCE_S_MAX, "max_utterance_s",
         )
+        vad_threshold_playback = as_bounded_int(
+            read("vad_threshold_playback", "QUIXI_VOICE_VAD_THRESHOLD_PLAYBACK",
+                 DEFAULT_VAD_THRESHOLD_PLAYBACK),
+            DEFAULT_VAD_THRESHOLD_PLAYBACK, VAD_THRESHOLD_PLAYBACK_MIN,
+            VAD_THRESHOLD_PLAYBACK_MAX, "vad_threshold_playback",
+        )
+        barge_in_guard_s = as_bounded_float(
+            read("barge_in_guard_s", "QUIXI_VOICE_BARGE_IN_GUARD_S", DEFAULT_BARGE_IN_GUARD_S),
+            DEFAULT_BARGE_IN_GUARD_S, BARGE_IN_GUARD_S_MIN, BARGE_IN_GUARD_S_MAX,
+            "barge_in_guard_s",
+        )
+        streaming_tts_enabled = as_bool(
+            read("streaming_tts_enabled", "QUIXI_VOICE_STREAMING_TTS",
+                 DEFAULT_STREAMING_TTS_ENABLED),
+            DEFAULT_STREAMING_TTS_ENABLED,
+        )
+        files_dir = str(read("files_dir", "QUIXI_FILES_DIR", DEFAULT_FILES_DIR) or "").strip() \
+            or DEFAULT_FILES_DIR
+        files_auto_accept = as_bool(
+            read("files_auto_accept", "QUIXI_FILES_AUTO_ACCEPT", DEFAULT_FILES_AUTO_ACCEPT),
+            DEFAULT_FILES_AUTO_ACCEPT,
+        )
+        files_notify_offers = as_bool(
+            read("files_notify_offers", "QUIXI_FILES_NOTIFY_OFFERS", DEFAULT_FILES_NOTIFY_OFFERS),
+            DEFAULT_FILES_NOTIFY_OFFERS,
+        )
+        max_inbound_file_mb = as_bounded_int(
+            read("max_inbound_file_mb", "QUIXI_MAX_INBOUND_FILE_MB", DEFAULT_MAX_FILE_MB),
+            DEFAULT_MAX_FILE_MB, FILE_MB_MIN, FILE_MB_MAX, "max_inbound_file_mb",
+        )
+        max_outbound_file_mb = as_bounded_int(
+            read("max_outbound_file_mb", "QUIXI_MAX_OUTBOUND_FILE_MB", DEFAULT_MAX_FILE_MB),
+            DEFAULT_MAX_FILE_MB, FILE_MB_MIN, FILE_MB_MAX, "max_outbound_file_mb",
+        )
+        file_packet_size = as_bounded_int(
+            read("file_packet_size", "QUIXI_FILE_PACKET_SIZE", DEFAULT_FILE_PACKET_SIZE),
+            DEFAULT_FILE_PACKET_SIZE, FILE_PACKET_SIZE_MIN, FILE_PACKET_SIZE_MAX,
+            "file_packet_size",
+        )
+        file_accept_timeout_s = as_bounded_int(
+            read("file_accept_timeout_s", "QUIXI_FILE_ACCEPT_TIMEOUT_S",
+                 DEFAULT_FILE_ACCEPT_TIMEOUT_S),
+            DEFAULT_FILE_ACCEPT_TIMEOUT_S, FILE_ACCEPT_TIMEOUT_MIN, FILE_ACCEPT_TIMEOUT_MAX,
+            "file_accept_timeout_s",
+        )
+        file_transfer_timeout_s = as_bounded_int(
+            read("file_transfer_timeout_s", "QUIXI_FILE_TRANSFER_TIMEOUT_S",
+                 DEFAULT_FILE_TRANSFER_TIMEOUT_S),
+            DEFAULT_FILE_TRANSFER_TIMEOUT_S, FILE_TRANSFER_TIMEOUT_MIN,
+            FILE_TRANSFER_TIMEOUT_MAX, "file_transfer_timeout_s",
+        )
+        file_stall_timeout_s = as_bounded_int(
+            read("file_stall_timeout_s", "QUIXI_FILE_STALL_TIMEOUT_S",
+                 DEFAULT_FILE_STALL_TIMEOUT_S),
+            DEFAULT_FILE_STALL_TIMEOUT_S, FILE_STALL_TIMEOUT_MIN, FILE_STALL_TIMEOUT_MAX,
+            "file_stall_timeout_s",
+        )
+        max_active_transfers = as_bounded_int(
+            read("max_active_transfers", "QUIXI_MAX_ACTIVE_TRANSFERS",
+                 DEFAULT_MAX_ACTIVE_TRANSFERS),
+            DEFAULT_MAX_ACTIVE_TRANSFERS, MAX_ACTIVE_TRANSFERS_MIN, MAX_ACTIVE_TRANSFERS_MAX,
+            "max_active_transfers",
+        )
+        spixi_events_max = as_bounded_int(
+            read("spixi_events_max", "QUIXI_SPIXI_EVENTS_MAX", DEFAULT_SPIXI_EVENTS_MAX),
+            DEFAULT_SPIXI_EVENTS_MAX, SPIXI_EVENTS_MAX_MIN, SPIXI_EVENTS_MAX_MAX,
+            "spixi_events_max",
+        )
         home_channel = str(read("home_channel", "QUIXI_HOME_CHANNEL", "") or "").strip()
         return cls(
             api_url=api_url,
@@ -165,6 +308,20 @@ class QuixiSettings:
             vad_silence_ms=vad_silence_ms,
             min_speech_ms=min_speech_ms,
             max_utterance_s=max_utterance_s,
+            vad_threshold_playback=vad_threshold_playback,
+            barge_in_guard_s=barge_in_guard_s,
+            streaming_tts_enabled=streaming_tts_enabled,
+            files_dir=files_dir,
+            files_auto_accept=files_auto_accept,
+            files_notify_offers=files_notify_offers,
+            max_inbound_file_mb=max_inbound_file_mb,
+            max_outbound_file_mb=max_outbound_file_mb,
+            file_packet_size=file_packet_size,
+            file_accept_timeout_s=file_accept_timeout_s,
+            file_transfer_timeout_s=file_transfer_timeout_s,
+            file_stall_timeout_s=file_stall_timeout_s,
+            max_active_transfers=max_active_transfers,
+            spixi_events_max=spixi_events_max,
             home_channel=home_channel,
         )
 

@@ -164,3 +164,194 @@ created. Session id = 16 raw GUID bytes, carried base64 inside AppDataMessage.
 9. Address normalization proven for "_checksum" suffix and whitespace cases.
 10. README documents voice.auto_tts prerequisite, ffmpeg use, QuIXI/mosquitto setup,
     limitations; LICENSE MIT; no binaries/.pyc/wallet files committed.
+
+---
+
+# v0.2 addendum (streaming TTS · barge-in · file transfer · parity) — appended 2026-12-22
+
+Authority: `docs/PLAN-V0.2.md`; verified surface: `docs/VERIFICATION.md` (v0.2.0 section),
+`docs/SPIXI-FUNCTIONS-MATRIX.md`. Sections 1–10 above remain the v1 contract verbatim and
+all §9 security invariants stay binding; where v0.2 extends behavior, this addendum wins.
+New modules: `streaming_tts.py`, `files_transfer.py`, `spixi_parity.py` (adapter wiring in
+`adapter.py`; codecs in `quixi_protocol.py`; settings in `config.py`).
+
+## A2. Streaming TTS seam (extends §3, §7)
+
+- Adapter implements the gateway streaming hooks on `QuixiAdapter`:
+  `supports_streaming_tts` (True iff an ACTIVE call with a live codec exists for the chat_id
+  and `QUIXI_VOICE_STREAMING_TTS` is not false), `begin_streaming_tts` →
+  `SpixiStreamHandle` (holds peer, session_id, call codec, resampler, outbound batcher; sets
+  `tts_active` on the ActiveCall), `write_streaming_tts` (resample provider PCM → 16 kHz mono
+  s16le via linear interpolation, cut 20 ms / 640-byte frames with a byte-level carry buffer,
+  Opus-encode, batch ≥150 B / ≤10 frames, pack with 2-byte LE length prefixes, ONE
+  `/sendSpixiMessage?type=21` per batch, paced at 20 ms/frame — same discipline as v0.1
+  `send_voice`), `finish_streaming_tts(interrupted)` (flush encoder tail + remaining batch,
+  `tts_active=False`, VAD reset, state=active), `abort_streaming_tts` (idempotent; aborted
+  handle silently drops late chunks and discards encoder carry; abort ≠ hangup — never sends
+  type 31).
+- Single open handle per call: a second `begin` aborts the previous handle first (two pacing
+  loops on one AppData stream would interleave frames destructively). PLAN R7: file sending
+  and streaming TTS never share one call simultaneously — each side refuses while the other
+  is active.
+- Suppression/fallback ownership stays with the core: first audible write ⇒ consumer sets
+  `suppress_whole_file` ⇒ gateway skips whole-file auto-TTS for that turn. Streaming failure
+  BEFORE the first audible chunk ⇒ clean fallback to the v0.1 whole-file `send_voice` path
+  (bit-for-bit regression-tested). Failure AFTER audible ⇒ outcome `partial`, no replay.
+- Idle-watchdog interaction (§3 timeout row): `tts_active` suppresses the 120 s idle hangup
+  exactly like legacy `send_voice`; the flag clears on finish/abort and the watchdog re-arms
+  on return to active. The 180 s `THINKING_SAFETY_S` behavior is unchanged.
+- Import hygiene (pre-release hardening): the handle base type resolves through the PUBLIC
+  `gateway.platforms.base` re-export of `StreamingTTSHandle`, with a local duck-typed
+  stand-in as fallback — `streaming_tts.py` keeps no private-module imports (validator
+  confirms; catalog rule 9 clean).
+
+## A3. Barge-in (extends §7)
+
+- Dedicated playback `EnergyVad` (threshold `QUIXI_VOICE_VAD_THRESHOLD_PLAYBACK`, default 900
+  int16 RMS — higher than the utterance VAD because the Spixi link has NO echo cancellation)
+  feeds on inbound AppData while `tts_active`. Sustained speech ≥ `min_speech_ms` after
+  `BARGE_IN_GUARD_S` (default 0.25 s, `QUIXI_VOICE_BARGE_IN_GUARD_S`, measured from our first
+  outbound frame — echo guard) ⇒ barge-in event.
+- Abort sequence is adapter-local and fast: handle aborted → next writes dropped → pacing
+  sleeps cancelled → encoder flushed → `tts_active=False`. The call returns to `state="active"`
+  with the idle watchdog re-armed ("listen again"); NO type 31 is sent. Hangup remains explicit
+  (type 31 only: stop phrase/tool/idle/corrupt stream/disconnect).
+- The interrupting utterance completes normally and is dispatched as a VOICE MessageEvent
+  annotated `quixi_barge_in=True` (consumed once). The gateway's pending-message monitor owns
+  `agent.interrupt` + `stts.abort("barge-in")` — single owner; the adapter must NOT duplicate
+  the interrupt. Legacy whole-file `send_voice` playback is barge-in capable too.
+- Half-duplex caveat (documented in README): peer speaker leakage into their own mic can
+  self-trigger barge-in; knobs are the playback threshold + guard window; headphones
+  recommended.
+
+## A4. Stop phrase — Option A (honest limitation)
+
+- The gateway platform path has NO stop-phrase hook (`voice.stop_phrases` /
+  `is_voice_stop_phrase` are CLI/TUI voice-mode only); STT happens gateway-side before
+  dispatch, so no adapter can intercept phrases deterministically. Shipped (PLAN §C Option A):
+  `quixi_end_call` tool (DD-2 service bridge → type 31 appEndSession; adapter cleans up on the
+  observed `AppEndSession` MQTT event) + a hint logged at call accept; the agent hangs up from
+  transcript semantics ("stop"/"hang up"/"goodbye"). Option B (platform-level interception in
+  `run_inbound_transcription`) is an upstream Hermes core feature request tracked in
+  PLAN-V0.2 §C — not implemented here.
+
+## A5. File transfer subsystem (extends §3 discipline, §8 failure rows)
+
+Wire protocol (matrix §2.4): `fileHeader`(12) → `acceptFile`(13) → strictly sequential
+`requestFileData`(11)/`fileData`(10) pulls → `fileFullyReceived`(23) receipt. All payloads
+via `/sendSpixiMessage?data=<hex>`; strings in .NET BinaryWriter form; sizes/packet numbers
+uint64 LE; uid = GUID "N" hex (32 chars); type-23 payload = `bytes.fromhex(uid)` (16 raw
+bytes, equivalent of `Crypto.stringToHash`). Inbound topics arrive pre-mapped JSON dicts;
+parsers stay dual-shape tolerant (dict OR base64-of-raw-binary) per the v0.1 AppData pattern.
+Subscription set extended: `FileHeader, AcceptFile, RequestFileData, FileData,
+FileFullyReceived`.
+
+- **Outbound** (`quixi_send_file` through the DD-2 queue bridge; `tools.py` stays stdlib-only
+  and imports no adapter code — clean error JSON when no adapter is connected):
+  `PREPARING → HEADER_SENT → (ACCEPTED) → SENDING → DONE | FAILED | TIMED_OUT | CANCELLED`.
+  Header carries sanitized basename, uint64 size, preview_len=0, packetSize =
+  `QUIXI_FILE_PACKET_SIZE` (default 16384 — hex-URL-safe ≈33 KB query; clamp 4096..102400),
+  channel. Peer accept awaited up to `QUIXI_FILE_ACCEPT_TIMEOUT_S` (120); the protocol has no
+  wire-level reject, so a vanished peer surfaces as accept timeout. Sending serves reactive
+  sequential pulls via seek+read (never unbounded prefetch). Completion is belt-and-braces:
+  peer's type-23 receipt OR all packets requested past the last; overall deadline
+  `QUIXI_FILE_TRANSFER_TIMEOUT_S` (1800). Registry capped at `QUIXI_MAX_ACTIVE_TRANSFERS`
+  (4 per direction).
+- **Inbound policy gate BEFORE any disk write**: offer stored; chat notification when
+  `QUIXI_FILES_NOTIFY_OFFERS` (default true); acceptance ONLY via `quixi_accept_file` or
+  `QUIXI_FILES_AUTO_ACCEPT=true` AND sender allowlisted (default **false** — strangers are
+  never auto-accepted even when true). Sanitization: basename-only (separators and `\`
+  rejected), `.`/`..`/empty/control-char names refused, `NAME_MAX_LEN=128`; target dir
+  created mode 0o700 and chmod-ed, symlinked dir refused; final path realpath-contained under
+  `QUIXI_FILES_DIR`; collisions get `-N` before the extension (Spixi-mirroring). Size gate:
+  declared `FileSize ≤ QUIXI_MAX_INBOUND/OUTBOUND_FILE_MB` (25 MiB default, clamp 1..100);
+  declared peer `PacketSize` sanity-capped ≤ 1 MiB (`MAX_PEER_PACKET_SIZE`). Unaccepted
+  inbound `OFFERED` records expire on a short TTL (`OFFER_EXPIRE_S = 300`) reaped
+  independently of the overall transfer deadline: the registry slot is released immediately
+  (OFFERED records hold no temp file — the entry IS the parked metadata); young offers,
+  `RECEIVING` transfers and outbound drives are unaffected.
+- **Receiving semantics mirror Spixi `TransferManager`**: preallocated `.ixipart` temp
+  (SetLength equivalent); strict sequential acceptance (`PacketNumber == lastPacket` else
+  drop) with a bounded dedup set; write clamped to the remainder; advance ⇒ type-11 request
+  for the next packet; stall watchdog re-requests `lastPacket` after
+  `QUIXI_FILE_STALL_TIMEOUT_S` (60) up to 5 retries then FAILED + temp cleanup. COMPLETE:
+  close, rename temp → final safe path, send type 23, emit MessageEvent media mapping
+  (magic-byte sniff first, extension fallback: PHOTO/AUDIO/VIDEO/DOCUMENT; text-ish types
+  ≤ `TEXT_MAX_BYTES` 64 KiB additionally inline as event text; short audio may map VOICE).
+- **Cleanup guarantees**: temp deleted on ANY terminal state (FAILED/TIMED_OUT/CANCEL/
+  disconnect); connect-time best-effort sweep deletes orphan `*.ixipart` older than 24 h;
+  disconnect shuts the manager down.
+- **Security invariants (strengthen §9)**: handlers match uid AND sender address against the
+  transfer record (a guessed GUID cannot steer state); no unsanitized filename is ever joined
+  onto a base path; inbound files are inert DATA (mapping display-only, never executed;
+  `TransactionRequest.Instructions`-style payloads equally untrusted); no wallet interaction
+  anywhere in this subsystem.
+
+## A6. Spixi parity surface (extends §4 identity, §6 dedup)
+
+`spixi_parity.ParityTracker` maintains a bounded event log (`QUIXI_SPIXI_EVENTS_MAX`, default
+200, clamp 10..10000, oldest evicted) surfaced read-only via `quixi_message_events` (optional
+sender filter, limit ≤200; NEVER triggers an agent turn):
+
+- Receipts: `MsgRead`(8)/`MsgReceived`(9) annotate previously sent messages.
+- Reactions: `MsgReaction`(34) inbound cached/logged; outbound `quixi_react` hand-builds
+  `ReactionMessage` bytes (int32 msgId len + id + .NET-string reaction).
+- Delete: `MsgDelete`(33) honored locally for own sends; outbound `quixi_delete_message`
+  best-effort wire shape per matrix §2.1.
+- Typing: `MsgTyping`(35) inbound debounced; outbound one-shot ping (gateway auto-sends
+  during turns; `quixi_send_typing` override contract tested; REST failure swallowed, silent
+  no-op without adapter).
+- Avatars: `Avatar`(24) published <500 KB cached with magic-byte extension sniffing,
+  size gate, containment check and symlink refusal; `quixi_avatar` reports
+  `{path, ext, size, ts}` (no REST fetch endpoint exists).
+- Presence/leave: `FriendStatusUpdate` heuristics feed contact state; `LeaveConfirmed` clears
+  that contact's caches.
+- ChatStream(53): outbound via `/sendChatStreamMessage` (`quixi_send_chat_stream`; QuIXI
+  auto-sequences unless `sequence` given; `is_stream` marks unfinished streams); inbound
+  streams accumulate per `MessageId` and emit ONE final TEXT event (budget-evicted), each
+  assembly byte-capped at `STREAM_BUF_MAX_BYTES` (1 MiB UTF-8): overflow drops the whole
+  stream record (warning + bounded audit event) and a tombstone suppresses any later
+  fragment/final for that id, so a partial never resurrects as a message. NULL/
+  empty message-id edge treated as uncorrelatable (pinned by tests).
+- Funds — NOTIFICATION-ONLY hard rule: `SentFunds`(5), `RequestFunds`(6),
+  `RequestFundsResponse`(18), `TransactionSend`(48), `TransactionRequest`(49),
+  transactionSendRequest/Response(46/47) render as human notifications with tx ids and
+  `quixi_funds` metadata; AST/grep-audited: no transaction construction/signing/broadcast
+  path exists; no config can enable sending.
+- Unsupported, documented, ignored inbound and never emitted: legacy call codes 14–17,
+  keys/keys2 internals, msgReport(39), secureConnection 50/51, reserved 0xF0–0xFF,
+  botGetMessages(20), createGroup(52), botAction handling. Group chats deferred (wire fields
+  `groupAddress`/`groupSenderAddress` parsed but v0.2 behavior is DM-only).
+
+## A7. v0.2 acceptance checklist (supersedes §10 where overlapping; PLAN-V0.2 §I)
+
+1. Streaming TTS begins speaking after the FIRST clause (ordering proven with a fake delta
+   source); outbound = 16 kHz mono Opus, 20 ms frames, batched ≥150 B / ≤10 frames, paced
+   20 ms/frame; captured send sequence decodes back to intelligible PCM.
+2. `suppress_whole_file` asserted once audio is audible; pre-audible streaming failure falls
+   back to the v0.1 whole-file `send_voice` path unchanged (regression test).
+3. Barge-in: abort within one pacing slice, NO type 31, call returns to active with watchdog
+   armed, VOICE event carries `quixi_barge_in=True` consumed once; guard window + playback
+   threshold reject quiet/echo-leak audio; legacy `send_voice` playback equally capable.
+4. `quixi_end_call`: clean error JSON without adapter (DD-2 bridge); type 31 with adapter;
+   multi-call rule lists addresses; cleanup on observed `AppEndSession`.
+5. Outbound transfer e2e: header→accept→sequential packets→completion; result
+   `{success, uid, bytes, packets, duration_s}`; `wait=false` background vs `wait=true`
+   blocking semantics both tested.
+6. Inbound transfer e2e: policy gate (allowlist ∧ auto-accept), containment, sequential +
+   dedup + clamp receive, stall-retry budget, rename, type-23 `bytes.fromhex(uid)` receipt,
+   PHOTO/AUDIO/VIDEO/DOCUMENT mapping + small-text-inline cases.
+7. Security refusals tested: traversal filenames rejected, oversize rejected, non-allowlisted
+   sender never auto-accepted, uid/sender-mismatch immunity, no `.ixipart` orphans after
+   failures/timeouts (reaper tested).
+8. New settings parse with M2-row bounded guards + warnings; defaults consistent across
+   README config table ↔ `config.py` ↔ `plugin.yaml optional_env`.
+9. `tools.py` stdlib-only (AST import-graph test); all 18 registered schemas match
+   `plugin.yaml provides_tools` exactly; no-adapter fallbacks clean for every bridged tool.
+10. Funds notification-only audit (AST/grep) green — no signing/broadcast path.
+11. Suite gates (recorded in `docs/VERIFICATION.md` v0.2 section): **298 passed**;
+    `verify_mock_e2e.py` **22/22**; `verify_v02_e2e.py` **37/37**; `hermes plugins validate
+    --install-deps` exit 0; doctor registers **18 tools / 0 hooks** (deps-ERROR wording per
+    the runtime caveat in PR-BODY).
+12. Docs synced at release: this addendum, README features/limitations/stop-phrase honesty,
+    MATRIX reflecting P0 probe findings, catalog pin refreshed only at the release commit.

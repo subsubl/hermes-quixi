@@ -61,16 +61,53 @@ AppDataMessage, SpixiMessageCode = _protocol.AppDataMessage, _protocol.SpixiMess
 encode_app_data_message, normalize_address = (
     _protocol.encode_app_data_message, _protocol.normalize_address)
 parse_app_data_message = _protocol.parse_app_data_message
+pack_reaction = _protocol.pack_reaction
+parse_chat_stream = _protocol.parse_chat_stream
+parse_reaction = _protocol.parse_reaction
+parse_message_id = _protocol.parse_message_id
+parse_avatar_bytes = _protocol.parse_avatar_bytes
 EnergyVad, OpusUnavailable, CorruptStreamError = (
     _voice.EnergyVad, _voice.OpusUnavailable, _voice.CorruptStreamError)
 SpixiOpusCodec, decode_audio_file_to_pcm16k = _voice.SpixiOpusCodec, _voice.decode_audio_file_to_pcm16k
 pack_opus_frames, pcm_to_wav_bytes = _voice.pack_opus_frames, _voice.pcm_to_wav_bytes
 BATCH_MIN_BYTES, BATCH_MAX_FRAMES = _voice.BATCH_MIN_BYTES, _voice.BATCH_MAX_FRAMES
 FRAME_PACING_S = _voice.FRAME_PACING_S
+resample_pcm16 = _voice.resample_pcm16
+TARGET_SAMPLE_RATE = _voice.SAMPLE_RATE  # Spixi VoIP is fixed 16 kHz mono
+# Streaming-TTS plumbing (handle/batching/pacing) and the DD-2 tools service bridge
+# (PLAN-V0.2 §A.2/§E.1a). tools.py is stdlib-only; importing it here shares ONE
+# registry instance with __init__.register's `from .tools import register_tools`.
+_streaming = importlib.import_module(_pkg + ".streaming_tts")
+_tools_mod = importlib.import_module(_pkg + ".tools")
+_files_mod = importlib.import_module(_pkg + ".files_transfer")
+_parity_mod = importlib.import_module(_pkg + ".spixi_parity")
+SpixiStreamHandle = _streaming.SpixiStreamHandle
+group_frames, paced_sleep = _streaming.group_frames, _streaming.paced_sleep
+BARGE_IN_GUARD_DEFAULT = _streaming.BARGE_IN_GUARD_S  # config overrides (barge_in_guard_s)
+FileTransferManager = _files_mod.FileTransferManager
+human_size = _files_mod.human_size
+ParityTracker = _parity_mod.ParityTracker
+FUNDS_TOPICS = _parity_mod.FUNDS_TOPICS
+funds_notice = _parity_mod.funds_notice
 
 TOPICS = ("Chat", "AppRequest", "AppData", "AppRequestAccept", "AppRequestReject",
-          "AppEndSession", "RequestAdd2", "AcceptAdd2", "Nick", "FriendStatusUpdate")
+          "AppEndSession", "RequestAdd2", "AcceptAdd2", "Nick", "FriendStatusUpdate",
+          # v0.2 file transfer (§D.3 step 3 / matrix §2.4 inbound topics)
+          "FileHeader", "AcceptFile", "RequestFileData", "FileData", "FileFullyReceived",
+          # v0.2 slice 3 — Spixi parity (matrix §2.1/§2.5; high-volume BlockHeader/
+          # BlockReorg/Transaction/TransactionStatusUpdate deliberately NOT subscribed)
+          "ChatStream", "MsgRead", "MsgReceived", "MsgTyping", "MsgReaction", "MsgDelete",
+          "Avatar", "LeaveConfirmed", "AppRequestError", "AcceptAddBot",
+          "RequestFunds", "SentFunds", "RequestFundsResponse",
+          "TransactionRequest", "TransactionSendRequest", "TransactionSendResponse")
 THINKING_SAFETY_S = 180.0
+# Verification finding 1: after an utterance dispatch COMPLETES, the call must return
+# to 'active' promptly instead of staying stuck in 'thinking' until the reply path or
+# the 180 s safety net. A short grace window lets the reply pipeline claim the call
+# first (streaming handle / tts_active => settle abstains, existing flows restore);
+# pinned tests exercise sub-second post-dispatch windows, so 2.0 s keeps every state
+# contract intact while capping real recovery at ~2 s (90x below the old net).
+UTTERANCE_SETTLE_GRACE_S = 2.0
 # §3 idle-call timeout: ACTIVE with no inbound AppData for this long => send 31, CLOSED.
 IDLE_CALL_TIMEOUT_S = 120.0
 
@@ -97,8 +134,14 @@ class ActiveCall:
     thinking_task: Optional[asyncio.Task] = None
     safety_handle: Optional[asyncio.TimerHandle] = None
     idle_handle: Optional[asyncio.TimerHandle] = None
+    settle_handle: Optional[asyncio.TimerHandle] = None  # post-dispatch grace settle (finding 1)
     last_inbound: float = 0.0  # loop.time() of the last inbound AppData frame (idle watchdog)
-    tts_active: bool = False  # send_voice/TTS in progress suppresses the idle timeout (§8)
+    tts_active: bool = False  # send_voice/TTS in progress suppresses the idle watchdog (§8)
+    stream_handle: Any = None  # open SpixiStreamHandle (streaming TTS §A), else None
+    playback_vad: Any = None  # barge-in playback probe VAD (§B.1); created with playback
+    playback_cancel: Optional[asyncio.Event] = None  # set => pacing loops stop (barge-in/abort)
+    barge_in_next: bool = False  # annotate the NEXT finalized utterance as barge-in (§B.3)
+    guard_until: float = 0.0  # echo-guard window end (loop.time()); 0 = not anchored yet
 
 
 def _spixi_payload(payload: Any) -> dict:
@@ -123,6 +166,13 @@ def _cancel_idle_timer(call: ActiveCall) -> None:
     if call.idle_handle is not None:
         call.idle_handle.cancel()
         call.idle_handle = None
+
+
+def _cancel_settle(call: ActiveCall) -> None:
+    """Cancel a pending post-dispatch grace settle (finding 1 hygiene)."""
+    if call.settle_handle is not None:
+        call.settle_handle.cancel()
+        call.settle_handle = None
 
 
 def _is_loopback_host(host: Any) -> bool:
@@ -159,6 +209,10 @@ class QuixiAdapter(BasePlatformAdapter):
         self._housekeeping: set[asyncio.Task] = set()  # fire-and-forget tasks; cancelled on disconnect
         self._queue_drops = 0
         self._last_drop_warn = 0.0
+        self._files: Any = None  # FileTransferManager (built in connect(); None => degraded)
+        # Parity caches exist from construction (direct-injection tests never connect);
+        # connect() reconfigures them with the profile's settings.
+        self._parity: Any = ParityTracker()
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         if mqtt is None:
@@ -201,6 +255,38 @@ class QuixiAdapter(BasePlatformAdapter):
         self._queue = asyncio.Queue(maxsize=INBOUND_QUEUE_MAXSIZE)
         self._queue_drops = 0
         self._last_drop_warn = 0.0
+        # DD-2 service bridge (§E.1a): tools stay stdlib-only; call-control AND file
+        # operations marshal onto this loop through the registered handlers.
+        _tools_mod.register_quixi_service(
+            self._loop, end_call=self._service_end_call,
+            send_file=self._service_send_file, accept_file=self._service_accept_file,
+            reject_file=self._service_reject_file,
+            react_message=self._service_react_message,
+            delete_message=self._service_delete_message,
+            send_typing=self._service_send_typing,
+            mark_read=self._service_mark_read,
+            send_chat_stream=self._service_send_chat_stream,
+            get_avatar=self._service_get_avatar,
+            list_message_events=self._service_list_message_events)
+        # Parity caches (slice 3): settings-driven event log bound + avatar dir.
+        self._parity.reconfigure(
+            max_events=int(getattr(settings, "spixi_events_max", 200)),
+            files_dir=getattr(settings, "files_dir", ""))
+        # File-transfer manager (§D): degrade cleanly (chat/voice unaffected) when the
+        # files dir is unusable — symlinked dir, permissions, etc. (§D.5).
+        try:
+            self._files = FileTransferManager(
+                send_fn=self._files_send, emit_fn=self._files_emit,
+                settings_view=settings, files_dir=settings.files_dir,
+                media_busy=self._call_media_busy)
+            self._files.prepare()
+            orphans = self._files.sweep_orphan_temps()
+            if orphans:
+                logger.info("quixi: swept %d orphaned .ixipart temp file(s)", orphans)
+            self._spawn(self._files_reap_loop())
+        except Exception as exc:
+            logger.warning("quixi: files dir unusable (%s) — file transfers disabled", exc)
+            self._files = None
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                              client_id="hermes-quixi-" + uuid4().hex[:8])
         client.on_connect = self._on_mqtt_connect
@@ -221,9 +307,22 @@ class QuixiAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
-        for task in list(self._housekeeping):  # no ghost hangup tasks after teardown
-            task.cancel()
+        # Deterministic housekeeping drain: cancel AND await completion (incl. nested
+        # wait_for unwinds) so no cancelled-task residue or half-cleaned state survives
+        # teardown — hangs, the file reaper loop and background file drives included.
+        housekeeping = list(self._housekeeping)
         self._housekeeping.clear()
+        for task in housekeeping:
+            task.cancel()
+        if housekeeping:
+            await asyncio.gather(*housekeeping, return_exceptions=True)
+        _tools_mod.clear_quixi_service()  # DD-2 bridge: tools error cleanly after teardown
+        if self._files is not None:
+            try:
+                await self._files.shutdown()  # cancels actives, removes *.ixipart temps
+            except Exception:
+                logger.debug("quixi: file-manager shutdown issue", exc_info=True)
+            self._files = None
         for call in list(self._calls.values()):
             try:
                 await self._rest.send_spixi_message(
@@ -267,37 +366,665 @@ class QuixiAdapter(BasePlatformAdapter):
         call = self._calls.get(chat_id)
         if call is None:
             return SendResult(success=False, error="no active Spixi voice call")
+        # R7 single-pacer guard: whole-file voice yields to an active file transfer
+        # with the same peer (streaming begin already declined for the same reason).
+        if self._files is not None and self._files.is_busy(call.peer):
+            return SendResult(
+                success=False,
+                error="file transfer in progress with this peer (R7 single pacer); "
+                      "retry after it completes")
         call.tts_active = True  # §8 Long TTS row: in-progress TTS suppresses the idle watchdog
+        # Barge-in readiness (PLAN §B): playback probe + cancellable pacing. Incoming mic
+        # frames during this playback feed the PROBE, never a thinking task mid-speech.
+        settings = self._settings
+        call.playback_cancel = asyncio.Event()
+        call.guard_until = 0.0  # echo-guard anchors on the first outbound frame (§B.3)
+        if settings is not None:
+            call.playback_vad = EnergyVad(
+                threshold=settings.vad_threshold_playback,
+                silence_ms=settings.vad_silence_ms,
+                min_speech_ms=settings.min_speech_ms,
+                max_utterance_s=settings.max_utterance_s)
+        cancel = call.playback_cancel
         try:
             pcm = await decode_audio_file_to_pcm16k(audio_path)
             frames: list[bytes] = call.codec_obj.encode_pcm(pcm) + call.codec_obj.flush()
-            batches: list[list[bytes]] = []
-            batch: list[bytes] = []
-            size = 0
-            for frame in frames:
-                batch.append(frame)
-                size += len(frame) + 2  # 2-byte length prefix per packet
-                if size >= BATCH_MIN_BYTES or len(batch) >= BATCH_MAX_FRAMES:
-                    batches.append(batch)
-                    batch, size = [], 0
-            if batch:
-                batches.append(batch)
-            for group in batches:
-                if call.state == "closed":
-                    break
-                await self._rest.send_spixi_message(
-                    chat_id, int(SpixiMessageCode.APP_DATA), pack_opus_frames(group))
-                await asyncio.sleep(FRAME_PACING_S * len(group))
+            sent_all = await self._pump_opus_batches(call, frames, cancel=cancel)
             if call.state != "closed":
                 call.state = "active"
                 call.vad.reset()
             _cancel_timer(call)
+            if not sent_all and cancel is not None and cancel.is_set():
+                return SendResult(success=False, error="playback interrupted (barge-in)")
             return SendResult(success=True)
         except Exception as exc:
             logger.exception("quixi: send_voice to %s failed", chat_id)
             return SendResult(success=False, error=str(exc))
         finally:
             call.tts_active = False
+            call.playback_vad = None
+
+    # -- Streaming TTS seam (PLAN-V0.2 §A; core contract verified in -----------------
+    # gateway/streaming_tts_consumer.py: the consumer owns audible/suppress_whole_file,
+    # abort must be idempotent, late chunks drop silently, begin=None => whole-file). --
+
+    def _live_call_for(self, chat_id: str):
+        call = self._calls.get(str(chat_id))
+        if call is None:
+            call = self._calls.get(normalize_address(chat_id))
+        if call is not None and (call.state == "closed" or call.codec_obj is None):
+            return None
+        return call
+
+    def supports_streaming_tts(self, chat_id: str, audio_format: Any) -> bool:
+        """True iff *chat_id* is a LIVE call whose PCM format we can convert (§A.2:
+        any rate/channels/width — resample_pcm16 handles it). Text chats keep the
+        whole-file fallback untouched because lookup is call-keyed."""
+        settings = self._settings
+        if settings is None or not settings.streaming_tts_enabled:
+            return False
+        if self._live_call_for(chat_id) is None:
+            return False
+        try:
+            rate = int(getattr(audio_format, "sample_rate", 0) or 0)
+            width = int(getattr(audio_format, "sample_width", 2) or 2)
+        except (TypeError, ValueError):
+            return False
+        return rate > 0 and width in (2, 4)
+
+    async def begin_streaming_tts(self, chat_id: str, audio_format: Any,
+                                  metadata: Optional[dict] = None) -> Optional[Any]:
+        """Open ONE streaming session for the call (None => clean whole-file fallback,
+        §A.5 invariant 1). A second begin while one is open aborts the previous handle
+        first (§A.2 concurrency guard: two pacing loops would interleave frames)."""
+        settings = self._settings
+        call = self._live_call_for(chat_id)
+        if call is None or settings is None or not settings.streaming_tts_enabled:
+            return None
+        # R7 single-pacer guard (§D/PLAN): no streaming voice while a file transfer
+        # involves this peer — two pacers on one peer would interleave destructively.
+        if self._files is not None and self._files.is_busy(call.peer):
+            logger.warning("quixi: streaming TTS declined for %s — file transfer in "
+                           "progress (R7 single pacer); whole-file fallback also declines",
+                           call.peer)
+            return None
+        prior = call.stream_handle
+        if prior is not None and not prior.finished and not prior.aborted:
+            await self.abort_streaming_tts(prior, error="superseded by a newer stream")
+        handle = SpixiStreamHandle(chat_id=str(chat_id), audio_format=audio_format,
+                                   call=call, abort_event=asyncio.Event(), metadata=metadata)
+        call.stream_handle = handle
+        call.tts_active = True  # suppresses the idle watchdog exactly like send_voice (§8)
+        call.playback_cancel = asyncio.Event()
+        call.guard_until = 0.0  # anchored on the first outbound frame (§B.3)
+        call.playback_vad = EnergyVad(
+            threshold=settings.vad_threshold_playback,
+            silence_ms=settings.vad_silence_ms,
+            min_speech_ms=settings.min_speech_ms,
+            max_utterance_s=settings.max_utterance_s)
+        logger.info("quixi: streaming TTS opened for call with %s (%s Hz/%s ch/%s B)",
+                    call.peer, getattr(audio_format, "sample_rate", "?"),
+                    getattr(audio_format, "channels", "?"),
+                    getattr(audio_format, "sample_width", "?"))
+        return handle
+
+    async def write_streaming_tts(self, handle: Any, chunk: bytes) -> None:
+        """Resample one provider PCM chunk to 16 kHz mono s16le (§A.3), cut 20 ms Opus
+        frames (the codec carries partial frames), batch >=150B / <=10 frames and pace
+        them 20 ms/frame — the SAME discipline as v0.1 send_voice via _pump_opus_batches.
+        Aborted/finished handles drop chunks silently (core contract). Raising here
+        ends the stream as partial+suppress (already-audible audio is never replayed)."""
+        if handle is None or handle.aborted or handle.finished:
+            return  # late producer chunks: dropped silently
+        call = handle.call
+        if call is None or call.state == "closed" or self._rest is None:
+            raise RuntimeError("streaming TTS: the Spixi call ended mid-stream")
+        fmt = handle.audio_format
+        pcm16 = resample_pcm16(
+            chunk or b"",
+            int(getattr(fmt, "sample_rate", 24000) or 24000), TARGET_SAMPLE_RATE,
+            channels=int(getattr(fmt, "channels", 1) or 1),
+            sample_width=int(getattr(fmt, "sample_width", 2) or 2))
+        if not pcm16:
+            return
+        packets = call.codec_obj.encode_pcm(pcm16)
+        if not packets:
+            return
+        cancel = handle.abort_event if handle.abort_event is not None else call.playback_cancel
+        await self._pump_opus_batches(call, packets, cancel=cancel)
+        # audible/suppress_whole_file flips are owned by the consumer after this returns.
+
+    async def finish_streaming_tts(self, handle: Any, *, interrupted: bool = False) -> None:
+        """Normal end (§A.2): flush the encoder tail, send the remaining batch, then
+        return the call to listening. ``interrupted=True`` only annotates (§B.4: flag
+        flips happen once, call state never altered twice)."""
+        if handle is None or handle.finished:
+            return
+        handle.finished = True
+        if interrupted:
+            logger.info("quixi: streaming TTS finished interrupted (annotation only)")
+        call = handle.call
+        if call is not None and call.state != "closed" and self._rest is not None \
+                and not handle.aborted:
+            try:
+                tail = call.codec_obj.flush()  # zero-pad the partial carry, encode it
+                if tail:
+                    await self._pump_opus_batches(call, tail)
+            except Exception as exc:
+                logger.warning("quixi: streaming tail flush failed for %s: %s", call.peer, exc)
+        self._end_stream(call, handle, discard_tail=False)
+
+    async def abort_streaming_tts(self, handle: Any, error: Optional[str] = None) -> None:
+        """Idempotent abort (§A.2): stops pacing within one slice, drops late chunks,
+        frees tts_active — and LEAVES THE CALL ALIVE (abort != hangup; only type 31
+        ends a call). Safe to call repeatedly from racing paths (§B.4)."""
+        if handle is None:
+            return
+        handle.aborted = True
+        if handle.finished:
+            return  # already settled — never flip state twice
+        self._end_stream(handle.call, handle, discard_tail=True)
+        logger.info("quixi: streaming TTS aborted (%s); the call stays alive",
+                    error or "cancelled")
+
+    def _end_stream(self, call: Any, handle: Any, *, discard_tail: bool) -> None:
+        """Shared post-stream cleanup (finish/abort/barge-in): close the handle out,
+        wake any pacing slice, free tts_active, discard stale encoder carry on abort,
+        and put a still-alive call back to listening (§B.3 'listen again')."""
+        if handle is not None:
+            if handle.abort_event is not None:
+                handle.abort_event.set()
+            if call is not None and call.stream_handle is handle:
+                call.stream_handle = None
+        if call is None:
+            return
+        if call.playback_cancel is not None:
+            call.playback_cancel.set()
+        call.tts_active = False
+        call.playback_vad = None
+        if discard_tail:
+            try:
+                call.codec_obj.discard_pending()  # stale tail audio must never leak out
+            except Exception:
+                pass
+        if call.state != "closed" and self._calls.get(call.peer) is call:
+            call.state = "active"
+            call.vad.reset()
+            self._arm_idle_timer(call)  # re-arm from the last inbound frame (§3)
+
+    async def _pump_opus_batches(self, call: ActiveCall, frames: list,
+                                 *, cancel: Optional[asyncio.Event] = None) -> bool:
+        """THE shared pacer (PLAN T3): send Opus frames in >=BATCH_MIN_BYTES /
+        <=BATCH_MAX_FRAMES batches — one type-21 AppData message per batch — paced at
+        FRAME_PACING_S per frame in cancellable slices. Anchors the barge-in echo
+        guard on the first outbound frame. Returns False when cancelled (barge-in /
+        abort / hangup) before the last frame went out."""
+        rest = self._rest
+        if rest is None:
+            return False
+        guard_s = float(getattr(self._settings, "barge_in_guard_s", BARGE_IN_GUARD_DEFAULT))
+        for group in group_frames(frames):
+            if call.state == "closed":
+                return False
+            if cancel is not None and cancel.is_set():
+                return False
+            if call.guard_until <= 0.0:
+                call.guard_until = asyncio.get_running_loop().time() + max(0.0, guard_s)
+            await rest.send_spixi_message(
+                call.peer, int(SpixiMessageCode.APP_DATA), pack_opus_frames(group))
+            if not await paced_sleep(FRAME_PACING_S * len(group), cancel):
+                return False
+        return True
+
+    def _abort_playback(self, call: ActiveCall, reason: str) -> None:
+        """Barge-in fast path (§B.2, synchronous): mark the handle aborted, wake the
+        pacing slice (<= one PACE_SLICE_S), free tts_active, reset VADs, keep the call
+        ACTIVE and re-arm the idle watchdog. The interrupting speech then completes a
+        normal VAD utterance which dispatches annotated quixi_barge_in=True (§B.3);
+        the gateway's pending-message monitor owns agent.interrupt — we never call it."""
+        handle = call.stream_handle
+        if handle is not None:
+            handle.aborted = True
+            if handle.abort_event is not None:
+                handle.abort_event.set()
+            call.stream_handle = None
+        if call.playback_cancel is not None:
+            call.playback_cancel.set()
+        call.tts_active = False
+        call.playback_vad = None
+        call.barge_in_next = True  # annotate the completed interrupting utterance (§B.3)
+        try:
+            call.codec_obj.discard_pending()
+        except Exception:
+            pass
+        call.vad.reset()
+        if call.state != "closed":
+            call.state = "active"
+            self._arm_idle_timer(call)
+        logger.info("quixi: barge-in (%s) — playback stopped for %s, listening again",
+                    reason, call.peer)
+
+    def _feed_playback_probe(self, call: ActiveCall, pcm: bytes) -> None:
+        """Route inbound mic frames during OUR playback (§B.1): sustained peer speech
+        above the playback threshold, outside the echo-guard window, aborts playback.
+        No thinking task is started mid-playback — the completed utterance is handled
+        after the abort like any other inbound voice message."""
+        probe = call.playback_vad
+        if probe is None:
+            return
+        now = asyncio.get_running_loop().time()
+        if call.guard_until > 0.0 and now < call.guard_until:
+            return  # first BARGE_IN_GUARD_S after our audio: our own speech can leak back
+        probe.feed(pcm)
+        if probe.voiced_ms >= float(probe.min_speech_ms):
+            self._abort_playback(call, reason="speech onset during playback")
+
+    async def _service_end_call(self, address: Optional[str] = None) -> dict:
+        """DD-2 bridge target (registered into tools.py at connect(), §E.1a): hang up
+        an active call. Type 31 appEndSession goes out over the adapter's REST client;
+        local cleanup mirrors _hangup_call. With no address: exactly-one-active-call
+        rule, else a listing error. Tools never touch the adapter instance directly."""
+        calls = list(self._calls.values())
+        if address:
+            target = normalize_address(address)
+            call = self._calls.get(target)
+            if call is None:
+                return {"success": False, "error": f"no active call with {target}",
+                        "active_calls": [c.peer for c in calls]}
+        elif len(calls) == 1:
+            call = calls[0]
+        elif not calls:
+            return {"success": False, "error": "no active Spixi calls"}
+        else:
+            listing = ", ".join(sorted(c.peer for c in calls))
+            return {"success": False,
+                    "error": f"multiple active calls — pass address (one of: {listing})",
+                    "active_calls": [c.peer for c in calls]}
+        await self._hangup_call(call, reason="quixi_end_call tool")
+        return {"success": True, "ended": call.peer, "session_id": call.session_id.hex()}
+
+    # -- File-transfer services (DD-2 bridge targets + event mapper, PLAN §D/§E) -----
+
+    async def _files_send(self, address: str, msg_type: int, data: bytes) -> Any:
+        """Manager transport hook: every wire byte leaves through the ADAPTER's REST
+        client (tools never see it). Raises when torn down so drives fail cleanly."""
+        if self._rest is None:
+            raise RuntimeError("quixi REST client is gone (adapter disconnected)")
+        return await self._rest.send_spixi_message(address, msg_type, data)
+
+    def _call_media_busy(self, address: str) -> bool:
+        """R7 predicate for outbound starts: a peer with live call media (TTS streaming
+        or an open stream handle) must not share a pacer with a file send."""
+        target = normalize_address(address)
+        for call in self._calls.values():
+            if call.peer == target and call.state != "closed" \
+                    and (call.tts_active or call.stream_handle is not None):
+                return True
+        return False
+
+    async def _files_reap_loop(self) -> None:
+        """Housekeeping cadence (§D.2 step 6 / D.3): deadlines, stall re-requests,
+        terminal pruning. Cancelled with the rest of housekeeping at disconnect."""
+        interval = float(getattr(_files_mod, "REAP_INTERVAL_S", 30.0))
+        while True:
+            await asyncio.sleep(interval)
+            if self._files is None:
+                return
+            try:
+                await self._files.reap()
+            except Exception:
+                logger.debug("quixi: file reap pass failed", exc_info=True)
+
+    async def _files_emit(self, kind: str, rec: Any, extra: dict) -> None:
+        """Map manager events to MessageEvents (§E.2): offers as TEXT instructions,
+        completions as sniffed-kind MEDIA events (final path, text snippet attached),
+        declines as informational TEXT. Metadata carries the §E.1 fields verbatim."""
+        nick = self._nicks.get(rec.address, rec.address)
+        msg_id = "file-" + uuid4().hex
+        source = self.build_source(chat_id=rec.address, chat_name=nick, chat_type="dm",
+                                   user_id=rec.address, user_name=nick, message_id=msg_id)
+        meta: dict = {"quixi_file": True, "uid": rec.uid, "sender": rec.address,
+                      "ixian_sender": rec.address, "channel": rec.channel,
+                      "file_name": rec.file_name, "size": rec.file_size}
+        if kind == "offer":
+            text = (f"incoming file offer from {nick}: {rec.file_name} "
+                    f"({human_size(rec.file_size)}); ask me to accept it and I will use "
+                    f"the quixi_accept_file tool (address={rec.address}, uid={rec.uid}) "
+                    f"— I never auto-accept offers from strangers.")
+            await self.handle_message(MessageEvent(
+                text=text, message_type=MessageType.TEXT, source=source,
+                message_id=msg_id, raw_message={"quixi_file_offer": rec.uid},
+                metadata={**meta, "quixi_file_offer": True}))
+        elif kind == "declined":
+            await self.handle_message(MessageEvent(
+                text=f"file offer from {nick} was declined: {extra.get('reason', '')}",
+                message_type=MessageType.TEXT, source=source, message_id=msg_id,
+                raw_message=None,
+                metadata={**meta, "quixi_file_declined": True}))
+        elif kind == "complete":
+            mt = {"PHOTO": MessageType.PHOTO, "VIDEO": MessageType.VIDEO,
+                  "AUDIO": MessageType.AUDIO, "VOICE": MessageType.VOICE,
+                  }.get(extra.get("kind"), MessageType.DOCUMENT)
+            meta.update({"packets": extra.get("packets", 0),
+                         "mime": extra.get("mime"), "quixi_file_complete": True})
+            text = ""
+            if extra.get("is_text"):
+                text = f"[received file {rec.file_name}]\n{extra.get('snippet', '')}"
+            await self.handle_message(MessageEvent(
+                text=text, message_type=mt, source=source, message_id=msg_id,
+                raw_message={"quixi_file_uid": rec.uid},
+                media_urls=[rec.final_path] if rec.final_path else [],
+                media_types=[extra.get("mime") or "application/octet-stream"],
+                metadata=meta))
+
+    async def _service_send_file(self, address: str, path: str, channel: int = 0,
+                                 wait: bool = False) -> dict:
+        """``quixi_send_file`` bridge target. wait=False (default) returns immediately
+        with the pre-generated uid (drive tracked by housekeeping); wait=True blocks
+        the TOOL WORKER (not the loop) until completion and returns the full §E.1
+        result JSON {success, uid, bytes, packets, duration_s}."""
+        if self._files is None:
+            return {"success": False,
+                    "error": "file transfers unavailable (files dir unusable on this host)"}
+        uid = uuid4().hex
+        if not wait:
+            self._spawn(self._files.start_outbound(address, path, channel, uid=uid))
+            return {"success": True, "status": "started", "uid": uid,
+                    "address": normalize_address(address), "path": str(path),
+                    "note": "transfer running in background; completion arrives as a "
+                            "file event/log summary"}
+        return await self._files.start_outbound(address, path, channel, uid=uid)
+
+    async def _service_accept_file(self, address: str, uid: str) -> dict:
+        """``quixi_accept_file`` bridge target: OFFERED -> RECEIVING (type 13 out,
+        inbound state machine takes over; non-blocking per §E.1)."""
+        if self._files is None:
+            return {"success": False,
+                    "error": "file transfers unavailable (files dir unusable on this host)"}
+        return await self._files.accept_offer(address, uid)
+
+    async def _service_reject_file(self, address: str, uid: str) -> dict:
+        """``quixi_reject_file`` bridge target: local decline record (no wire reject
+        exists — matrix §2.4)."""
+        if self._files is None:
+            return {"success": False,
+                    "error": "file transfers unavailable (files dir unusable on this host)"}
+        return await self._files.decline_offer(address, uid)
+
+    # -- Spixi-parity inbound handlers (slice 3; caches only unless noted) -------------
+
+    def _sender_of(self, payload_obj: Any) -> str:
+        return normalize_address(payload_obj.get("sender")) \
+            if isinstance(payload_obj, dict) else ""
+
+    def _parity_model(self, payload_obj: Any) -> Any:
+        return _spixi_payload(payload_obj).get("data")
+
+    async def _on_chat_stream(self, payload_obj: Any) -> None:
+        """ChatStream (53): accumulate partials in the tracker; on the FINAL part
+        (IsStream=false) emit ONE assembled TEXT MessageEvent (dedup-guarded)."""
+        info = parse_chat_stream(self._parity_model(payload_obj))
+        sender = self._sender_of(payload_obj)
+        if info is None:
+            logger.warning("quixi: unparsable ChatStream payload from %s ignored", sender)
+            return
+        channel = _spixi_payload(payload_obj).get("channel")
+        finalized = self._parity.chat_stream(sender, channel, info)
+        if finalized is None:
+            return
+        nick = self._nicks.get(sender, sender)
+        meta = finalized["meta"]
+        msg_id = "cs-" + uuid4().hex
+        source = self.build_source(chat_id=sender, chat_name=nick, chat_type="dm",
+                                   user_id=sender, user_name=nick, message_id=msg_id)
+        await self.handle_message(MessageEvent(
+            text=finalized["text"], message_type=MessageType.TEXT, source=source,
+            message_id=msg_id, raw_message={"quixi_chat_stream": meta["message_id"]},
+            metadata={**meta, "ixian_sender": sender}))
+        logger.info("quixi: assembled streamed chat message from %s (%d parts, %d chars)",
+                    sender, meta["parts"], len(finalized["text"]))
+
+    def _on_receipt(self, topic: str, payload_obj: Any) -> None:
+        """MsgRead/MsgReceived: receipt-status bookkeeping keyed by the observed id
+        (cache + event log only — NO MessageEvent spam). Outbound correlation caveat
+        documented in ParityTracker.note_receipt."""
+        kind = "read" if topic == "MsgRead" else "received"
+        mid = parse_message_id(self._parity_model(payload_obj))
+        sender = self._sender_of(payload_obj)
+        self._parity.note_receipt(sender, kind, mid)
+        logger.debug("quixi: %s receipt for msg %s from %s", kind,
+                     mid.hex()[:16] if mid else "?", sender)
+
+    def _on_reaction(self, payload_obj: Any) -> None:
+        info = parse_reaction(self._parity_model(payload_obj))
+        sender = self._sender_of(payload_obj)
+        if info is None:
+            logger.warning("quixi: unparsable MsgReaction payload from %s ignored", sender)
+            return
+        self._parity.note_reaction(sender, info.msg_id, info.reaction)
+        logger.debug("quixi: reaction %r on msg %s… from %s", info.reaction[:24],
+                     info.msg_id.hex()[:16], sender)
+
+    def _on_delete(self, payload_obj: Any) -> None:
+        mid = parse_message_id(self._parity_model(payload_obj))
+        sender = self._sender_of(payload_obj)
+        self._parity.note_delete(sender, mid)
+        logger.debug("quixi: msg delete observed from %s (id %s)", sender,
+                     mid.hex()[:16] if mid else "?")
+
+    def _on_typing(self, payload_obj: Any) -> None:
+        """MsgTyping (35): timestamp bookkeeping ONLY — data is null/0x00 'typing ping'
+        (matrix §2.1); never a MessageEvent."""
+        self._parity.note_typing(self._sender_of(payload_obj))
+
+    def _on_avatar(self, payload_obj: Any) -> None:
+        raw = parse_avatar_bytes(self._parity_model(payload_obj))
+        sender = self._sender_of(payload_obj)
+        info = self._parity.save_avatar(sender, raw)
+        if info is not None:
+            logger.info("quixi: avatar cached for %s (%s, %s B)", sender, info["ext"],
+                        info["size"])
+
+    def _on_presence(self, payload_obj: Any) -> None:
+        sender = self._sender_of(payload_obj)
+        info = self._parity.on_presence(sender, self._parity_model(payload_obj))
+        logger.debug("quixi: presence update from %s (online=%s)", sender, info.get("online"))
+
+    def _on_leave_confirmed(self, payload_obj: Any) -> None:
+        sender = self._sender_of(payload_obj)
+        self._parity.on_leave_confirmed(sender)
+        self._nicks.pop(sender, None)  # peer gone confirmed: drop cached identity too
+        logger.info("quixi: leave-confirmed from %s — per-peer caches cleared", sender)
+
+    def _on_parity_info(self, topic: str, payload_obj: Any) -> None:
+        """AppRequestError / AcceptAddBot: informational log + bounded cache entry."""
+        sender = self._sender_of(payload_obj)
+        detail = str(_spixi_payload(payload_obj) or payload_obj)[:200]
+        logger.info("quixi: %s from %s (informational) — %s", topic, sender, detail)
+        self._parity.record(topic.lower(), sender=sender, detail=detail)
+
+    async def _on_funds(self, topic: str, payload_obj: Any) -> None:
+        """Funds/transaction topics: NEUTRAL notification-only TEXT events (§2.5 hard
+        invariant — display only; nothing here can pay/sign/broadcast)."""
+        sender = self._sender_of(payload_obj)
+        nick = self._nicks.get(sender, sender)
+        model = self._parity_model(payload_obj)
+        if topic in ("RequestFunds", "SentFunds") and isinstance(model, str):
+            # Those two carry RAW tx-id bytes on the wire => base64 strings in JSON.
+            decoded = parse_message_id(model)
+            if decoded is not None:
+                model = decoded
+        notice = funds_notice(topic, sender, model, nick=nick)
+        logger.info("quixi: funds notification (%s) from %s — surfaced as TEXT only "
+                    "(notification-only invariant)", topic, sender)
+        msg_id = "funds-" + uuid4().hex
+        source = self.build_source(chat_id=sender, chat_name=nick, chat_type="dm",
+                                   user_id=sender, user_name=nick, message_id=msg_id)
+        await self.handle_message(MessageEvent(
+            text=notice["text"], message_type=MessageType.TEXT, source=source,
+            message_id=msg_id, raw_message={"quixi_funds_topic": topic},
+            metadata={**notice["metadata"], "ixian_sender": sender}))
+        self._parity.record("funds_notice", topic=topic, sender=sender,
+                            ref=notice["metadata"].get("ref"),
+                            amount=notice["metadata"].get("amount"))
+
+    # -- Spixi-parity tool services (DD-2 bridge targets, slice 3) ----------------------
+
+    async def _service_react_message(self, address: str, message_id: Any,
+                                     reaction: str) -> dict:
+        """``quixi_react``: hand-built ReactionMessage bytes (type 34) via REST."""
+        if self._rest is None:
+            return {"success": False, "error": "quixi platform is not connected"}
+        target = normalize_address(address)
+        if not target:
+            return {"success": False, "error": "address is required"}
+        mid = parse_message_id(message_id)
+        if mid is None:
+            return {"success": False,
+                    "error": "message_id unreadable — pass hex or base64 of the raw id bytes"}
+        reaction_s = str(reaction or "").strip()
+        if not reaction_s:
+            return {"success": False, "error": "reaction is required"}
+        try:
+            await self._rest.send_spixi_message(
+                target, int(SpixiMessageCode.MSG_REACTION), pack_reaction(mid, reaction_s))
+        except Exception as exc:
+            return {"success": False, "error": f"reaction send failed: {exc}"}
+        self._parity.record("reaction_out", sender=target, msg_id=mid.hex(),
+                            reaction=reaction_s[:120])
+        return {"success": True, "msg_id": mid.hex(), "reaction": reaction_s}
+
+    async def _service_delete_message(self, address: str, message_id: Any) -> dict:
+        """``quixi_delete_message``: type 33 with the raw message-id bytes (mirrors the
+        MsgRead shape — the exact delete wire expectation is not pinned by any verified
+        source; best-effort per matrix §2.1 'hand-built bytes')."""
+        if self._rest is None:
+            return {"success": False, "error": "quixi platform is not connected"}
+        target = normalize_address(address)
+        if not target:
+            return {"success": False, "error": "address is required"}
+        mid = parse_message_id(message_id)
+        if mid is None:
+            return {"success": False,
+                    "error": "message_id unreadable — pass hex or base64 of the raw id bytes"}
+        try:
+            await self._rest.send_spixi_message(
+                target, int(SpixiMessageCode.MSG_DELETE), mid)
+        except Exception as exc:
+            return {"success": False, "error": f"delete request failed: {exc}"}
+        self._parity.record("delete_out", sender=target, msg_id=mid.hex())
+        return {"success": True, "msg_id": mid.hex()}
+
+    async def _service_send_typing(self, address: str) -> dict:
+        """``quixi_send_typing``: one-shot typing ping (type 35, data 0x00 — matrix
+        §2.1 accepts the empty/single-byte forms; receivers show typing ~5 s)."""
+        if self._rest is None:
+            return {"success": False, "error": "quixi platform is not connected"}
+        target = normalize_address(address)
+        if not target:
+            return {"success": False, "error": "address is required"}
+        try:
+            await self._rest.send_spixi_message(
+                target, int(SpixiMessageCode.MSG_TYPING), b"\x00")
+        except Exception as exc:
+            return {"success": False, "error": f"typing ping failed: {exc}"}
+        self._parity.record("typing_out", sender=target)
+        return {"success": True, "typing_ping": True}
+
+    async def _service_mark_read(self, address: str, message_id: Any) -> dict:
+        """``quixi_mark_read``: type 8 (MsgRead shape) with the raw message-id bytes."""
+        if self._rest is None:
+            return {"success": False, "error": "quixi platform is not connected"}
+        target = normalize_address(address)
+        if not target:
+            return {"success": False, "error": "address is required"}
+        mid = parse_message_id(message_id)
+        if mid is None:
+            return {"success": False,
+                    "error": "message_id unreadable — pass hex or base64 of the raw id bytes"}
+        try:
+            await self._rest.send_spixi_message(
+                target, int(SpixiMessageCode.MSG_READ), mid)
+        except Exception as exc:
+            return {"success": False, "error": f"mark-read failed: {exc}"}
+        self._parity.record("read_out", sender=target, msg_id=mid.hex())
+        return {"success": True, "msg_id": mid.hex()}
+
+    async def _service_send_chat_stream(self, address: str, message: str, channel: int = 0,
+                                        message_id: Any = None, sequence: Any = None,
+                                        is_stream: bool = False) -> dict:
+        """``quixi_send_chat_stream``: /sendChatStreamMessage via the client (QuIXI
+        builds the binary server-side; auto-sequences when ``sequence`` omitted)."""
+        if self._rest is None:
+            return {"success": False, "error": "quixi platform is not connected"}
+        target = normalize_address(address)
+        if not target:
+            return {"success": False, "error": "address is required"}
+        text = str(message or "")
+        if not text:
+            return {"success": False, "error": "message is required"}
+        mid = None
+        if message_id not in (None, ""):
+            mid = parse_message_id(message_id)
+            if mid is None:
+                return {"success": False,
+                        "error": "message_id unreadable — pass hex or base64 of raw bytes"}
+        seq = None
+        if sequence not in (None, ""):
+            try:
+                seq = int(sequence)
+            except (TypeError, ValueError):
+                return {"success": False, "error": f"sequence must be an integer: {sequence!r}"}
+        try:
+            result = await self._rest.send_chat_stream_message(
+                target, text, int(channel or 0), mid, seq, bool(is_stream))
+        except Exception as exc:
+            return {"success": False, "error": f"chat stream send failed: {exc}"}
+        return {"success": True, "result": result, "channel": int(channel or 0),
+                "is_stream": bool(is_stream), "sequence": seq,
+                "message_id": mid.hex() if mid else None}
+
+    async def _service_get_avatar(self, address: str) -> dict:
+        """``quixi_avatar``: locally-cached avatar info for a peer (peers publish
+        avatars over MQTT; there is no REST fetch endpoint — matrix gap analysis)."""
+        info = self._parity.avatar_info(address) if address else None
+        if info is None:
+            return {"success": False,
+                    "error": f"no cached avatar for {normalize_address(address) or address!r} "
+                             "(avatars arrive via the peer's client over MQTT)"}
+        return {"success": True, **info}
+
+    async def _service_list_message_events(self, address: Any = None,
+                                           limit: Any = 20) -> dict:
+        """``quixi_message_events``: bounded read-only view of the parity cache
+        (receipts/reactions/deletes/typing/presence/avatars/funds/chat-stream finals)."""
+        target = str(address).strip() if address else None
+        try:
+            want = int(limit)
+        except (TypeError, ValueError):
+            want = 20
+        events = self._parity.list_events(target or None, max(1, min(200, want)))
+        return {"success": True, "events": events, "count": len(events),
+                "log_max": getattr(self._parity, "max_events", None)}
+
+    async def send_typing(self, chat_id: str, metadata=None) -> None:
+        """Override (base contract verified: ``send_typing(chat_id, metadata=None)``):
+        one-shot Spixi typing ping via type 35 — Spixi has no persistent typing loop,
+        so ``stop_typing`` deliberately stays the base no-op. Signature match also
+        flips the core's typing-lifecycle feature detection (session_producer_lifecycle)."""
+        if self._rest is None:
+            return
+        target = normalize_address(chat_id)
+        if not target:
+            return
+        try:
+            await self._rest.send_spixi_message(
+                target, int(SpixiMessageCode.MSG_TYPING), b"\x00")
+        except Exception as exc:
+            logger.debug("quixi: typing ping to %s failed: %s", target, exc)
+            return
+        if self._parity is not None:
+            self._parity.record("typing_out", sender=target)
 
     def _on_mqtt_connect(self, client, userdata, connect_flags, reason_code, properties):
         if reason_code.is_failure:
@@ -365,7 +1092,44 @@ class QuixiAdapter(BasePlatformAdapter):
             elif topic == "AcceptAdd2":
                 logger.info("quixi: contact add accepted by %s",
                             normalize_address(payload_obj.get("sender")))
-            # FriendStatusUpdate: presence is ignored on purpose.
+            elif topic in ("FileHeader", "AcceptFile", "RequestFileData", "FileData",
+                           "FileFullyReceived"):
+                # v0.2 file transfer (§D.3): every handler re-matches uid AND sender
+                # against its registry record (§D.5 uid-spoof defense).
+                if self._files is None:
+                    logger.debug("quixi: %s ignored — file transfers unavailable", topic)
+                    return
+                sender = normalize_address(payload_obj.get("sender"))
+                handler = {
+                    "FileHeader": self._files.handle_file_header,
+                    "AcceptFile": self._files.handle_accept_file,
+                    "RequestFileData": self._files.handle_request_file_data,
+                    "FileData": self._files.handle_file_data,
+                    "FileFullyReceived": self._files.handle_file_fully_received,
+                }[topic]
+                await handler(sender, payload_obj)
+            elif topic == "ChatStream":
+                await self._on_chat_stream(payload_obj)
+            elif topic in ("MsgRead", "MsgReceived"):
+                self._on_receipt(topic, payload_obj)
+            elif topic == "MsgReaction":
+                self._on_reaction(payload_obj)
+            elif topic == "MsgDelete":
+                self._on_delete(payload_obj)
+            elif topic == "MsgTyping":
+                self._on_typing(payload_obj)
+            elif topic == "Avatar":
+                self._on_avatar(payload_obj)
+            elif topic == "FriendStatusUpdate":
+                self._on_presence(payload_obj)
+            elif topic == "LeaveConfirmed":
+                self._on_leave_confirmed(payload_obj)
+            elif topic in ("AppRequestError", "AcceptAddBot"):
+                self._on_parity_info(topic, payload_obj)
+            elif topic in FUNDS_TOPICS:
+                # NOTIFICATION ONLY (matrix §2.5 hard rule): TEXT events, never signed,
+                # never broadcast, no funds-send capability anywhere in this plugin.
+                await self._on_funds(topic, payload_obj)
         except Exception:
             logger.exception("quixi: error handling MQTT topic %s", topic)
 
@@ -456,6 +1220,10 @@ class QuixiAdapter(BasePlatformAdapter):
         call.last_inbound = asyncio.get_running_loop().time()  # idle watchdog starts at accept (§3)
         self._arm_idle_timer(call)
         logger.info("quixi: voice call accepted from %s (%s)", nick, sender)
+        # Stop-phrase Option A (PLAN §C): the gateway path has NO stop-phrase hook, so the
+        # agent hangs up via quixi_end_call when the caller says goodbye/"hang up"/"stop".
+        logger.info("quixi: hint — the caller can end this call by saying \"hang up\" or "
+                    "\"goodbye\"; the agent may then invoke the quixi_end_call tool")
 
     async def _reject_call(self, peer: str, session: bytes) -> None:
         logger.info("quixi: rejecting voice call from %s (session %s)", peer, session.hex())
@@ -476,8 +1244,10 @@ class QuixiAdapter(BasePlatformAdapter):
         # timeout is measured from the last inbound frame), even while "thinking".
         call.last_inbound = asyncio.get_running_loop().time()
         self._arm_idle_timer(call)
-        if call.state != "active":
-            return  # mic frames during "thinking" are dropped (§7)
+        if call.state != "active" and not call.tts_active:
+            return  # mic frames during "thinking" are dropped (§7) — UNLESS we are
+            # playing audio: then they feed the barge-in probe (§B.1 overrides §7
+            # while tts_active, e.g. a reply streaming after an utterance dispatch).
         try:
             pcm = call.codec_obj.decode_payload(app.data or b"")
         except CorruptStreamError as exc:
@@ -487,15 +1257,24 @@ class QuixiAdapter(BasePlatformAdapter):
             return
         if not pcm:
             return
+        if call.tts_active:
+            # §B.1: while OUR audio plays (streaming TTS or legacy send_voice), mic frames
+            # feed the dedicated PLAYBACK probe — never start a thinking task mid-playback.
+            # Sustained peer speech past the echo guard => fast barge-in abort (§B.2).
+            self._feed_playback_probe(call, pcm)
+            return
         for utterance in call.vad.feed(pcm):
+            barge = call.barge_in_next  # consume the barge-in annotation exactly once (§B.3)
+            call.barge_in_next = False
             call.state = "thinking"
             call.thinking_task = asyncio.create_task(
-                self._process_utterance(call, utterance, payload))
+                self._process_utterance(call, utterance, payload, barge_in=barge))
             _cancel_timer(call)
             call.safety_handle = asyncio.get_running_loop().call_later(
                 THINKING_SAFETY_S, self._safety_timeout, call)
 
-    async def _process_utterance(self, call: ActiveCall, pcm: bytes, payload: dict) -> None:
+    async def _process_utterance(self, call: ActiveCall, pcm: bytes, payload: dict,
+                                 *, barge_in: bool = False) -> None:
         try:
             wav = pcm_to_wav_bytes(pcm)
             path = await asyncio.to_thread(cache_audio_from_bytes, wav, ".wav")
@@ -508,9 +1287,46 @@ class QuixiAdapter(BasePlatformAdapter):
                 raw_message=payload, media_urls=[path], media_types=["audio/wav"],
                 metadata={"channel": 0, "ixian_sender": call.peer,
                           "quixi_voice_call": True,
-                          "quixi_session_id": call.session_id.hex()}))
+                          "quixi_session_id": call.session_id.hex(),
+                          # §B.3: observability tag for interrupting-speech utterances
+                          **({"quixi_barge_in": True} if barge_in else {})}))
         except Exception:
             logger.exception("quixi: failed to process voice utterance from %s", call.peer)
+        finally:
+            # Verification finding 1: dispatch finished (event delivered OR raised) —
+            # schedule the grace settle bound to THIS task; a newer dispatch or a live
+            # reply makes it abstain (see _settle_after_dispatch). Recovery is then
+            # ~UTTERANCE_SETTLE_GRACE_S instead of the 180 s THINKING_SAFETY_S net.
+            me = asyncio.current_task()
+            _cancel_settle(call)
+            call.settle_handle = asyncio.get_running_loop().call_later(
+                UTTERANCE_SETTLE_GRACE_S, self._settle_after_dispatch, call, me)
+
+    def _settle_after_dispatch(self, call: ActiveCall, task: Any) -> None:
+        """Prompt post-dispatch state recovery (verification finding 1).
+
+        Fires UTTERANCE_SETTLE_GRACE_S after an utterance dispatch completed. Restores
+        'active', resets the VAD for the next turn, cancels the thinking safety timer
+        and re-arms the idle watchdog — UNLESS the reply pipeline owns the call now
+        (streaming handle open / tts_active: existing finish/abort flows restore), a
+        newer utterance superseded this dispatch, or the call closed/moved on. Every
+        abstention leaves the pre-existing recovery paths (reply restoration, the 180 s
+        safety net) exactly as they were."""
+        call.settle_handle = None
+        if call.state == "closed" or self._calls.get(call.peer) is not call:
+            return
+        if task is not None and call.thinking_task is not task:
+            return  # superseded by a newer utterance dispatch — its own settle governs
+        if call.tts_active or call.stream_handle is not None:
+            return  # reply audio active/pending ownership: finish/abort flows restore
+        if call.state != "thinking":
+            return  # already restored (reply path or safety net) — nothing to do
+        call.state = "active"
+        call.vad.reset()
+        _cancel_timer(call)          # thinking safety net no longer needed
+        self._arm_idle_timer(call)   # §3 watchdog measured from the last inbound frame
+        logger.debug("quixi: call with %s settled back to active after utterance dispatch",
+                     call.peer)
 
     def _spawn(self, coro) -> asyncio.Task:
         """Fire-and-forget task kept referenced until done (never GC'd, cancellable at disconnect)."""
@@ -588,4 +1404,5 @@ class QuixiAdapter(BasePlatformAdapter):
         _cancel_thinking(call)
         _cancel_timer(call)
         _cancel_idle_timer(call)
+        _cancel_settle(call)
         call.state = "closed"

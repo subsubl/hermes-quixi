@@ -9,8 +9,9 @@ boolean flags as the literal strings ``"true"``/``"false"`` (QuIXI uses
 
 from __future__ import annotations
 
+import base64
 import logging
-from typing import Any, Optional, Tuple
+from typing import Any, Optional, Tuple, Union
 
 try:
     import httpx
@@ -119,6 +120,27 @@ class QuixiRestClient:
         return await self._get(
             "/getLastMessages", address=address, count=count, channel=channel
         )
+
+    async def send_chat_stream_message(
+        self, address: str, message: str, channel: int = 0,
+        message_id: Optional[Union[bytes, str]] = None, sequence: Optional[int] = None,
+        is_stream: bool = False,
+    ) -> Any:
+        """GET ``/sendChatStreamMessage`` (chatStream type 53): QuIXI auto-sequences
+        when ``sequence`` is omitted and builds the ChatStreamMessage binary
+        server-side. ``message_id`` takes raw bytes (base64-encoded here for the wire)
+        or an already-encoded string; booleans map to QuIXI's literal ``bool.Parse``
+        strings via :func:`bool_param`."""
+        params: dict[str, Any] = {"address": address, "message": message,
+                                  "channel": int(channel)}
+        if message_id is not None:
+            params["messageId"] = (
+                base64.b64encode(bytes(message_id)).decode("ascii")
+                if isinstance(message_id, (bytes, bytearray)) else str(message_id))
+        if sequence is not None:
+            params["sequence"] = int(sequence)
+        params["isStream"] = bool_param(bool(is_stream))
+        return await self._get("/sendChatStreamMessage", **params)
 
     # -- Spixi application messages ---------------------------------------------
 

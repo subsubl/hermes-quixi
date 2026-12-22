@@ -1,7 +1,8 @@
 """QuIXI platform plugin for Hermes Agent.
 
-Registers the ``quixi`` platform adapter (Spixi/Ixian chat + VoIP voice calls through
-a local QuIXI node) and the seven ``quixi``-toolset tools. Import-light: module import
+Registers the ``quixi`` platform adapter (Spixi/Ixian chat + VoIP voice calls +
+bidirectional file transfer + parity reaction/receipt/stream/funds surface through a
+local QuIXI node) and the eighteen ``quixi``-toolset tools. Import-light: module import
 touches nothing beyond the stdlib; heavy deps (httpx, paho-mqtt) are only probed via
 ``importlib.util.find_spec`` and imported lazily by the adapter.
 """
@@ -126,11 +127,12 @@ def register(ctx) -> None:
         install_hint="Needs a local QuIXI node + MQTT broker; pip install httpx paho-mqtt opuslib (system libopus)",
         emoji="\U0001f4de",  # 📞
         dashboard_description="Spixi/Ixian chat and voice calls through your QuIXI node.",
-        platform_hint=(
-            "You are chatting over Ixian/Spixi through a local QuIXI node. Keep replies "
-            "concise; Spixi can also place live voice calls and your reply is spoken back "
-            "when voice.auto_tts is on."
-        ),
+        platform_hint=("You are chatting over Ixian/Spixi through a local QuIXI node. Keep replies "
+                       "concise; Spixi can also place live voice calls and your reply is spoken back "
+                       "when voice.auto_tts is on. During a Spixi call, replies stream clause-by-clause "
+                       "and the caller can interrupt you by speaking (barge-in). There is no automatic "
+                       "stop-phrase hook: when the caller says goodbye, 'hang up' or 'stop', end the "
+                       "call with the quixi_end_call tool."),
         cron_deliver_env_var="QUIXI_HOME_CHANNEL",
         allowed_users_env="QUIXI_ALLOWED_USERS",
         allow_all_env="QUIXI_ALLOW_ALL_USERS",
