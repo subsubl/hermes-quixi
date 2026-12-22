@@ -200,6 +200,119 @@ def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int = SAMPLE_RATE, *,
     return out.tobytes()
 
 
+class StreamingPCM16Resampler:
+    """Stateful streaming resampler for provider PCM chunks → 16 kHz mono s16le.
+
+    ``resample_pcm16`` is stateless: it ignores an odd trailing byte and rounds each
+    chunk's output length independently. Provider streaming chunks are arbitrary byte
+    counts (Fish S3 Pro emits mostly odd-sized 44.1 kHz chunks like 1369 bytes), so a
+    per-chunk stateless resample drops one byte at every odd chunk boundary and byte-
+    misaligns the entire rest of the stream — producing loud crackle/noise. This class
+    carries the incomplete sample bytes AND the fractional interpolation position across
+    chunks, so chunk boundaries are inaudible and sample-rate conversion stays phase-
+    continuous.
+    """
+
+    def __init__(self, src_rate: int, dst_rate: int = SAMPLE_RATE, *,
+                 channels: int = 1, sample_width: int = 2,
+                 sample_type: str = "auto") -> None:
+        self.src_rate = int(src_rate or 0)
+        self.dst_rate = int(dst_rate or 0)
+        if self.src_rate <= 0 or self.dst_rate <= 0:
+            raise ValueError("StreamingPCM16Resampler: sample rates must be positive")
+        self.channels = max(1, int(channels or 1))
+        self.width = int(sample_width or 2)
+        self.sample_type = sample_type
+        self._frame_bytes = self.width * self.channels
+        self._passthrough = (self.src_rate == self.dst_rate and self.width == 2
+                             and self.channels == 1)
+        self._scale = self.src_rate / self.dst_rate
+        self._carry = b""
+        self._buf: list[float] = []
+        self._buf_start = 0
+        self._prev = 0.0
+        self._total = 0
+        self._out_i = 0
+
+    def _decode(self, raw: bytes) -> list[float]:
+        if self.width == 2:
+            arr = array("h")
+            arr.frombytes(raw)
+            if sys.byteorder == "big":
+                arr.byteswap()
+            floats = [s / 32768.0 for s in arr]
+        elif self.width == 4:
+            ints = array("i")
+            fs = array("f")
+            ints.frombytes(raw)
+            fs.frombytes(raw)
+            if sys.byteorder == "big":
+                ints.byteswap()
+                fs.byteswap()
+            kind = self.sample_type
+            if kind == "auto":
+                kind = "float" if fs and all(-1.0 <= f <= 1.0 for f in fs) else "int"
+            floats = ([max(-1.0, min(1.0, f)) for f in fs] if kind == "float"
+                      else [i / 2147483648.0 for i in ints])
+        else:
+            raise ValueError(f"StreamingPCM16Resampler: unsupported sample_width {self.width}")
+        if self.channels > 1:
+            mono = []
+            for j in range(len(floats) // self.channels):
+                grp = floats[j * self.channels:(j + 1) * self.channels]
+                mono.append(sum(grp) / len(grp))
+            floats = mono
+        return floats
+
+    def _sample_at(self, idx: int) -> float:
+        if idx < self._buf_start:
+            return self._prev if idx == self._buf_start - 1 else 0.0
+        j = idx - self._buf_start
+        return self._buf[j] if 0 <= j < len(self._buf) else 0.0
+
+    def feed(self, chunk: bytes) -> bytes:
+        if not chunk:
+            return b""
+        data = self._carry + bytes(chunk)
+        usable = len(data) - (len(data) % self._frame_bytes)
+        self._carry = data[usable:]
+        if usable <= 0:
+            return b""
+        body = data[:usable]
+        if self._passthrough:
+            return body
+        samples = self._decode(body)
+        if not samples:
+            return b""
+        self._buf.extend(samples)
+        self._total += len(samples)
+        out = array("h")
+        scale = self._scale
+        while True:
+            pos = self._out_i * scale
+            i0 = int(pos)
+            i1 = i0 + 1
+            if i1 >= self._total:
+                break
+            x0 = self._sample_at(i0)
+            x1 = self._sample_at(i1)
+            value = x0 + (x1 - x0) * (pos - i0)
+            iv = int(round(value * 32767.0))
+            out.append(max(-32768, min(32767, iv)))
+            self._out_i += 1
+        # Drop input samples no longer needed by future interpolation positions;
+        # keep the sample just before the window as the interpolation anchor.
+        keep_global = max(0, int(self._out_i * scale))
+        drop = keep_global - self._buf_start
+        if drop > 0 and drop < len(self._buf):
+            self._prev = self._buf[drop - 1]
+            del self._buf[:drop]
+            self._buf_start += drop
+        if sys.byteorder == "big":
+            out.byteswap()
+        return out.tobytes()
+
+
 class EnergyVad:
     """Energy-threshold voice activity detector over s16le mono PCM.
 

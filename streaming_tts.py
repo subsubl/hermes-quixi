@@ -28,6 +28,11 @@ BARGE_IN_GUARD_S = 0.25
 # never waits out a full multi-second playback stretch (§A.2 "cancelable slices").
 PACE_SLICE_S = 0.025
 
+# Slight send-ahead target so the Spixi phone's AudioTrack always has queued PCM:
+# REST latency is paid from this cushion instead of stretching the 20 ms-per-frame
+# timeline (sleeping *after* each send made arrival slower than real time → crackle).
+PLAYBACK_PREBUFFER_S = 0.25
+
 
 try:  # production: inherit the real core handle so any isinstance/type checks interop
     # Public core surface: gateway.platforms.base RE-EXPORTS StreamingTTSHandle (verified
@@ -61,6 +66,7 @@ class SpixiStreamHandle(_CoreHandle):
     abort_event: Optional[asyncio.Event] = None
     finished: bool = False
     metadata: Any = None
+    resampler: Any = None  # StreamingPCM16Resampler (phase-continuous across chunks)
 
 
 def group_frames(frames: Iterable[bytes], *, min_bytes: int = BATCH_MIN_BYTES,

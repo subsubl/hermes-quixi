@@ -346,8 +346,15 @@ def test_send_voice_streams_type21_opus():
 
         frames_out = ad._rest.spixi(21)
         assert len(frames_out) >= 1
-        # every outbound frame targets the peer and is opus-framed
-        concatenated = b"".join(f["data"] for f in frames_out)
+        # every outbound message targets the peer and wraps an AppDataMessage
+        # (Spixi StreamProcessor.handleAppData parses AppDataMessage first, then
+        # passes .data to VoIPManager.onData) around opus-framed payload bytes.
+        app_payloads = []
+        for f in frames_out:
+            parsed = qa.parse_app_data_message(f["data"])
+            assert parsed is not None and parsed.session_id == SESSION
+            app_payloads.append(parsed.data or b"")
+        concatenated = b"".join(app_payloads)
         opus_packets = list(iter_opus_frames(concatenated))
         assert len(opus_packets) > 0
 

@@ -323,9 +323,15 @@ async def main() -> int:
         # byte threshold are legitimate by design at each pump-call boundary).
         ok_batch = True
         detail = ""
+        bodies = []
         for i, m in enumerate(msgs):
             raw = bytes.fromhex(m.get("data", ""))
-            frames = list(qv.iter_opus_frames(raw))
+            # Outbound type-21 now carries a full AppDataMessage (session GUID + Opus
+            # frames) — Spixi's StreamProcessor.handleAppData parses that envelope.
+            parsed = qa.parse_app_data_message(raw)
+            body = (parsed.data or b"") if parsed is not None else b""
+            bodies.append(body)
+            frames = list(qv.iter_opus_frames(body))
             if not (1 <= len(frames) <= qv.BATCH_MAX_FRAMES):
                 ok_batch = False
                 detail = f"msg {i}: {len(frames)} frames"
@@ -333,7 +339,7 @@ async def main() -> int:
         check(f"streaming type-21 batches honor <=10 frames/msg ({len(msgs)} msgs)",
               bool(msgs) and ok_batch, detail)
 
-        raw_all = b"".join(bytes.fromhex(m.get("data", "")) for m in msgs)
+        raw_all = b"".join(bodies)
         codec = qv.SpixiOpusCodec()
         decoded = codec.decode_payload(raw_all)
         n_frames = len(list(qv.iter_opus_frames(raw_all)))

@@ -1,4 +1,4 @@
-# PR: plugin-catalog: add quixi v0.2.2 (Spixi/Ixian chat + voice + files via QuIXI)
+# PR: plugin-catalog: add quixi v0.2.3 (Spixi/Ixian chat + voice + files via QuIXI)
 
 ## What this PR does
 
@@ -83,8 +83,9 @@ built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Verification
 
-Results below were re-run on 2026-12-22 against the v0.2.2 checkout (v0.1 hardening slices +
-v0.2 features; 0.2.1 live-gateway fixes + 0.2.2 Spixi packet-size/JSON-RPC POST fix). Test fixtures and the mock
+Results below were re-run on 2026-12-22 against the v0.2.3 checkout (v0.1 hardening slices +
+v0.2 features; 0.2.1 live-gateway fixes + 0.2.2 Spixi packet-size/JSON-RPC POST fix + 0.2.3
+voice-call envelope/keepalive/auto-TTS/streaming-resampler/pacing fixes). Test fixtures and the mock
 QuIXI node are vendored in-repo (`tests/fixtures/`, `tests/mock_quixi.py`) with portable,
 `__file__`-relative paths, so a fresh clone plus a Hermes core checkout reproduces
 everything except the live-node smoke. Full command outputs: `docs/VERIFICATION.md`.
@@ -113,7 +114,7 @@ bidirectional file transfer, Spixi parity surface) added 115 more tests on top.
       then restart Hermes); with the plugin's deps present in the runtime it prints **OK**.
       Not an unconditional OK on a bare checkout — though manifest/discovery/import/
       registration health is unaffected either way.
-- [x] `python -m pytest -q` → **298 passed** (exit 0; re-run 2026-12-22) without a live
+- [x] `python -m pytest -q` → **300 passed** (exit 0; re-run 2026-12-22) without a live
       QuIXI/broker: protocol/codec/VAD/resampler units, adapter tests with mocked REST and
       injected MQTT events (allowlist accept/reject, VOICE event mapping, Opus framing, VAD),
       the 66-test hardening suite (Talos G1/G2 + Teto M1–M3/L1–L6), the 17-test B2

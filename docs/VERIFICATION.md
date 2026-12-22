@@ -15,7 +15,7 @@ record of its own pass.
 
 | Suite | Command | Result (current) |
 |---|---|---|
-| Unit/integration (pytest) | `python -m pytest -q` | **298 passed** in ~14s (exit 0) |
+| Unit/integration (pytest) | `python -m pytest -q` | **300 passed** in ~13s (exit 0) |
 | Mock end-to-end (v0.1 flows) | `python scripts/verify_mock_e2e.py` | **22/22 checks passed** (~7s, exit 0) |
 | Mock end-to-end (v0.2 flows) | `python scripts/verify_v02_e2e.py` | **37/37 checks passed** (~9s, exit 0) |
 | Plugin validation | `hermes plugins validate . --install-deps` | **Validation passed.** — no `private` core-import findings (exit 0) |
@@ -677,3 +677,39 @@ Found live when a 90 KiB outbound portrait stuck at 0% after peer acceptance:
 Gates at release: `pytest -q` → **298 passed**; `verify_mock_e2e.py` → **22/22**;
 `verify_v02_e2e.py` → **37/37**; version `0.2.2` in `plugin.yaml` / `pyproject.toml` /
 `docs/CATALOG-ENTRY.yaml`; release tag `v0.2.2`.
+
+## v0.2.3 — Spixi voice calls: audio envelope, keepalive, auto-TTS, streaming quality (2026-12-22)
+
+Live call bring-up against a real Spixi phone surfaced five defects fixed in this release:
+
+1. **Outbound audio envelope.** Spixi `handleAppData` parses an `AppDataMessage`
+   (16-byte session GUID + payload) before handing `.data` to `VoIPManager.onData`; the
+   adapter was sending raw Opus frames, so keepalive and TTS audio were discarded. Both
+   `_pump_opus_batches` and `_keepalive_loop` now wrap frames in `AppDataMessage`.
+2. **Spixi 10 s media watchdog keepalive.** Spixi's `VoIPManager.lastPacketReceivedCheck`
+   hangs up after 10 s without an inbound AppData frame. A private-codec Opus-silence batch
+   (10 × 20 ms) is sent every 4 s while no TTS is active, keeping calls alive during
+   listening/thinking; cancelled cleanly on close.
+3. **Active-call auto-TTS.** Hermes gates auto-TTS on `voice.auto_tts` or per-chat `/voice`;
+   `QuixiAdapter._should_auto_tts_for_chat` now returns True while a Spixi call is live, so
+   spoken turns enter streaming TTS / `send_voice` instead of returning text only.
+4. **Streaming resampler byte alignment (crackle root cause).** Fish S3 Pro streams 44.1 kHz
+   PCM in odd-sized chunks (e.g. 1369 B); per-chunk stateless resampling dropped a byte at
+   every odd boundary and byte-misaligned the rest of the stream into loud noise. New
+   `StreamingPCM16Resampler` carries incomplete sample bytes and interpolation phase across
+   chunks — bit-identical to whole-buffer `resample_pcm16` in tests.
+5. **Real-time pacing.** `_pump_opus_batches` used to sleep 20 ms/frame *after* each REST
+   send, so HTTP latency made playback slower than real time and starved Spixi's AudioTrack
+   (pops/underruns). Pacing now uses an absolute deadline with a 0.25 s prebuffer cushion;
+   REST latency is absorbed by the cushion, not the timeline.
+
+Live verification (mainnet QuIXI + Spixi phone): call stays connected past 30 s, STT
+transcribes, agent replies, and voice is audible; crackle eliminated after fixes 4–5.
+STT in live Hermes was switched to OpenRouter `cohere/transcribe-2-nano` (local Whisper is
+not installed in the gateway runtime); TTS uses OpenRouter `fish-audio/s3-pro:free` voice
+`alloy` (44.1 kHz PCM) with voice turns on `qwen/qwen4-35b-a3b` reasoning `none`.
+
+Gates at release: `pytest -q` → **300 passed**; `verify_mock_e2e.py` → **22/22**;
+`verify_v02_e2e.py` → **37/37** (streaming type-21 checks updated to unwrap
+`AppDataMessage`); version `0.2.3` in `plugin.yaml` / `pyproject.toml` /
+`docs/CATALOG-ENTRY.yaml`; release tag `v0.2.3`.

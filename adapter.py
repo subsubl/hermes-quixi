@@ -73,6 +73,7 @@ pack_opus_frames, pcm_to_wav_bytes = _voice.pack_opus_frames, _voice.pcm_to_wav_
 BATCH_MIN_BYTES, BATCH_MAX_FRAMES = _voice.BATCH_MIN_BYTES, _voice.BATCH_MAX_FRAMES
 FRAME_PACING_S = _voice.FRAME_PACING_S
 resample_pcm16 = _voice.resample_pcm16
+StreamingPCM16Resampler = _voice.StreamingPCM16Resampler
 TARGET_SAMPLE_RATE = _voice.SAMPLE_RATE  # Spixi VoIP is fixed 16 kHz mono
 # Streaming-TTS plumbing (handle/batching/pacing) and the DD-2 tools service bridge
 # (PLAN-V0.2 §A.2/§E.1a). tools.py is stdlib-only; importing it here shares ONE
@@ -84,6 +85,7 @@ _parity_mod = importlib.import_module(_pkg + ".spixi_parity")
 SpixiStreamHandle = _streaming.SpixiStreamHandle
 group_frames, paced_sleep = _streaming.group_frames, _streaming.paced_sleep
 BARGE_IN_GUARD_DEFAULT = _streaming.BARGE_IN_GUARD_S  # config overrides (barge_in_guard_s)
+PLAYBACK_PREBUFFER_S = _streaming.PLAYBACK_PREBUFFER_S
 FileTransferManager = _files_mod.FileTransferManager
 human_size = _files_mod.human_size
 ParityTracker = _parity_mod.ParityTracker
@@ -110,6 +112,11 @@ THINKING_SAFETY_S = 180.0
 UTTERANCE_SETTLE_GRACE_S = 2.0
 # §3 idle-call timeout: ACTIVE with no inbound AppData for this long => send 31, CLOSED.
 IDLE_CALL_TIMEOUT_S = 120.0
+# Spixi phone's VoIPManager hangs up after 10 s without an inbound AppData packet
+# (lastPacketReceivedCheck: lastPacketReceivedTime + 10 <= now). Send a short batch
+# of Opus silence while we are listening/thinking so the call stays alive until TTS.
+KEEPALIVE_INTERVAL_S = 4.0
+KEEPALIVE_SILENCE_FRAMES = 10  # 10 x 20 ms = 200 ms of silence
 
 # Hardening constants (module-level for testability; tests may monkeypatch).
 MAX_ACTIVE_CALLS = 4  # M3: global concurrent-call cap; excess AppRequests get type-29 rejects
@@ -137,6 +144,8 @@ class ActiveCall:
     settle_handle: Optional[asyncio.TimerHandle] = None  # post-dispatch grace settle (finding 1)
     last_inbound: float = 0.0  # loop.time() of the last inbound AppData frame (idle watchdog)
     tts_active: bool = False  # send_voice/TTS in progress suppresses the idle watchdog (§8)
+    keepalive_task: Any = None  # periodic Opus-silence task (Spixi 10 s receive timeout)
+    pace_deadline: float = 0.0  # loop.time() anchor for outbound audio pacing (0 = re-anchor)
     stream_handle: Any = None  # open SpixiStreamHandle (streaming TTS §A), else None
     playback_vad: Any = None  # barge-in playback probe VAD (§B.1); created with playback
     playback_cancel: Optional[asyncio.Event] = None  # set => pacing loops stop (barge-in/abort)
@@ -365,6 +374,18 @@ class QuixiAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id: str) -> dict:
         return {"name": self._nicks.get(chat_id, chat_id), "type": "dm"}
 
+    def _should_auto_tts_for_chat(self, chat_id: str) -> bool:
+        """A live Spixi voice call is a voice conversation: replies must be spoken.
+
+        Hermes gates auto-TTS (and therefore the streaming-TTS consumer / send_voice
+        reply path) on ``voice.auto_tts`` or per-chat ``/voice`` mode. Spixi calls
+        should not depend on a persisted chat toggle — force it on for the peer that
+        currently has an active call and defer to the base adapter otherwise.
+        """
+        if self._live_call_for(str(chat_id)) is not None:
+            return True
+        return super()._should_auto_tts_for_chat(chat_id)
+
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: Optional[dict] = None,
                          **kwargs: Any) -> SendResult:
@@ -379,6 +400,7 @@ class QuixiAdapter(BasePlatformAdapter):
                 error="file transfer in progress with this peer (R7 single pacer); "
                       "retry after it completes")
         call.tts_active = True  # §8 Long TTS row: in-progress TTS suppresses the idle watchdog
+        call.pace_deadline = 0.0  # fresh playback anchor (prebuffer from now)
         # Barge-in readiness (PLAN §B): playback probe + cancellable pacing. Incoming mic
         # frames during this playback feed the PROBE, never a thinking task mid-speech.
         settings = self._settings
@@ -458,8 +480,13 @@ class QuixiAdapter(BasePlatformAdapter):
             await self.abort_streaming_tts(prior, error="superseded by a newer stream")
         handle = SpixiStreamHandle(chat_id=str(chat_id), audio_format=audio_format,
                                    call=call, abort_event=asyncio.Event(), metadata=metadata)
+        handle.resampler = StreamingPCM16Resampler(
+            int(getattr(audio_format, "sample_rate", 24000) or 24000), TARGET_SAMPLE_RATE,
+            channels=int(getattr(audio_format, "channels", 1) or 1),
+            sample_width=int(getattr(audio_format, "sample_width", 2) or 2))
         call.stream_handle = handle
         call.tts_active = True  # suppresses the idle watchdog exactly like send_voice (§8)
+        call.pace_deadline = 0.0  # fresh streaming playback anchor
         call.playback_cancel = asyncio.Event()
         call.guard_until = 0.0  # anchored on the first outbound frame (§B.3)
         call.playback_vad = EnergyVad(
@@ -485,11 +512,17 @@ class QuixiAdapter(BasePlatformAdapter):
         if call is None or call.state == "closed" or self._rest is None:
             raise RuntimeError("streaming TTS: the Spixi call ended mid-stream")
         fmt = handle.audio_format
-        pcm16 = resample_pcm16(
-            chunk or b"",
-            int(getattr(fmt, "sample_rate", 24000) or 24000), TARGET_SAMPLE_RATE,
-            channels=int(getattr(fmt, "channels", 1) or 1),
-            sample_width=int(getattr(fmt, "sample_width", 2) or 2))
+        resampler = getattr(handle, "resampler", None)
+        if resampler is not None:
+            # Phase-continuous across provider chunks (odd-sized 44.1 kHz chunks MUST
+            # not drop trailing bytes or the stream byte-misaligns into loud noise).
+            pcm16 = resampler.feed(chunk or b"")
+        else:
+            pcm16 = resample_pcm16(
+                chunk or b"",
+                int(getattr(fmt, "sample_rate", 24000) or 24000), TARGET_SAMPLE_RATE,
+                channels=int(getattr(fmt, "channels", 1) or 1),
+                sample_width=int(getattr(fmt, "sample_width", 2) or 2))
         if not pcm16:
             return
         packets = call.codec_obj.encode_pcm(pcm16)
@@ -568,17 +601,30 @@ class QuixiAdapter(BasePlatformAdapter):
         if rest is None:
             return False
         guard_s = float(getattr(self._settings, "barge_in_guard_s", BARGE_IN_GUARD_DEFAULT))
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        # Absolute-deadline pacing: REST latency comes out of the prebuffer instead of
+        # being added to every frame interval. The old sleep-after-send loop ran slower
+        # than real time whenever a request took >0 ms, starving Spixi's decoder into
+        # constant underruns (the crackle/pops on the first live calls).
+        if call.pace_deadline <= 0.0 or now - call.pace_deadline > 1.5:
+            call.pace_deadline = now - PLAYBACK_PREBUFFER_S
         for group in group_frames(frames):
             if call.state == "closed":
                 return False
             if cancel is not None and cancel.is_set():
                 return False
+            delay = call.pace_deadline - loop.time()
+            if delay > 0.0:
+                if not await paced_sleep(delay, cancel):
+                    return False
+                if call.state == "closed" or (cancel is not None and cancel.is_set()):
+                    return False
             if call.guard_until <= 0.0:
-                call.guard_until = asyncio.get_running_loop().time() + max(0.0, guard_s)
-            await rest.send_spixi_message(
-                call.peer, int(SpixiMessageCode.APP_DATA), pack_opus_frames(group))
-            if not await paced_sleep(FRAME_PACING_S * len(group), cancel):
-                return False
+                call.guard_until = loop.time() + max(0.0, guard_s)
+            payload = encode_app_data_message(AppDataMessage(call.session_id, pack_opus_frames(group)))
+            await rest.send_spixi_message(call.peer, int(SpixiMessageCode.APP_DATA), payload)
+            call.pace_deadline += FRAME_PACING_S * len(group)
         return True
 
     def _abort_playback(self, call: ActiveCall, reason: str) -> None:
@@ -1235,6 +1281,9 @@ class QuixiAdapter(BasePlatformAdapter):
         self._calls[sender] = call
         call.last_inbound = asyncio.get_running_loop().time()  # idle watchdog starts at accept (§3)
         self._arm_idle_timer(call)
+        # NOT via _spawn: the keepalive loop lives until the call closes, so it must
+        # not sit in _housekeeping (which helpers/tests gather to settle short tasks).
+        call.keepalive_task = asyncio.get_running_loop().create_task(self._keepalive_loop(call))
         logger.info("quixi: voice call accepted from %s (%s)", nick, sender)
         # Stop-phrase Option A (PLAN §C): the gateway path has NO stop-phrase hook, so the
         # agent hangs up via quixi_end_call when the caller says goodbye/"hang up"/"stop".
@@ -1375,6 +1424,42 @@ class QuixiAdapter(BasePlatformAdapter):
                     call.peer, IDLE_CALL_TIMEOUT_S)
         self._spawn(self._hangup_call(call, reason=f"idle {IDLE_CALL_TIMEOUT_S:g}s"))
 
+    async def _keepalive_loop(self, call: ActiveCall) -> None:
+        """Keep the Spixi caller's 10 s media watchdog fed while we are silent.
+
+        Spixi's VoIPManager hangs up unless it receives at least one AppData packet
+        every 10 s. Our VAD waits for the caller and the agent may think for a few
+        seconds, so send a small batch of valid Opus silence frames every
+        KEEPALIVE_INTERVAL_S while no TTS playback is active. Uses a private codec
+        so it never disturbs the call codec's pending-frame buffer."""
+        try:
+            silence_codec = SpixiOpusCodec()
+            frames = silence_codec.encode_pcm(b"\x00" * int(TARGET_SAMPLE_RATE * 0.02) * 2
+                                              * KEEPALIVE_SILENCE_FRAMES)
+            if not frames:
+                return
+            payload = encode_app_data_message(
+                AppDataMessage(call.session_id, pack_opus_frames(frames)))
+        except Exception as exc:
+            logger.warning("quixi: keepalive silence init failed for %s: %s", call.peer, exc)
+            return
+        try:
+            while call.state != "closed" and self._calls.get(call.peer) is call:
+                await asyncio.sleep(KEEPALIVE_INTERVAL_S)
+                if call.state == "closed" or self._calls.get(call.peer) is not call:
+                    break
+                if call.tts_active or self._rest is None:
+                    continue
+                try:
+                    await self._rest.send_spixi_message(
+                        call.peer, int(SpixiMessageCode.APP_DATA), payload)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug("quixi: silence keepalive to %s failed: %s", call.peer, exc)
+        except asyncio.CancelledError:
+            pass
+
     async def _hangup_call(self, call: ActiveCall, *, reason: str) -> None:
         """Best-effort appEndSession (type 31, same flags as the disconnect hangup),
         then full cleanup: state CLOSED, timers cancelled, removed from _calls."""
@@ -1414,6 +1499,9 @@ class QuixiAdapter(BasePlatformAdapter):
 
     def _close_call(self, call: ActiveCall) -> None:
         _cancel_thinking(call)
+        if call.keepalive_task is not None and not call.keepalive_task.done():
+            call.keepalive_task.cancel()
+        call.keepalive_task = None
         _cancel_timer(call)
         _cancel_idle_timer(call)
         _cancel_settle(call)

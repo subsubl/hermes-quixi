@@ -1,7 +1,7 @@
 name: quixi
 label: QuIXI
 kind: platform
-version: "0.2.2"
+version: "0.2.3"
 description: >
   Chat with Hermes from the Spixi app and place/receive Spixi VoIP voice
   calls through your own QuIXI node (Ixian network). Text messages and

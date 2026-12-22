@@ -349,7 +349,7 @@ sender filter, limit ≤200; NEVER triggers an agent turn):
 9. `tools.py` stdlib-only (AST import-graph test); all 18 registered schemas match
    `plugin.yaml provides_tools` exactly; no-adapter fallbacks clean for every bridged tool.
 10. Funds notification-only audit (AST/grep) green — no signing/broadcast path.
-11. Suite gates (recorded in `docs/VERIFICATION.md` v0.2 section): **298 passed**;
+11. Suite gates (recorded in `docs/VERIFICATION.md` v0.2 section): **300 passed**;
     `verify_mock_e2e.py` **22/22**; `verify_v02_e2e.py` **37/37**; `hermes plugins validate
     --install-deps` exit 0; doctor registers **18 tools / 0 hooks** (deps-ERROR wording per
     the runtime caveat in PR-BODY).

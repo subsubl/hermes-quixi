@@ -283,11 +283,15 @@ def test_write_streams_paced_type21_batches_then_finish_flushes_tail(monkeypatch
         # a group closes on >=BATCH_MIN_BYTES (prefix-counted) OR the
         # BATCH_MAX_FRAMES cap; tails may be shorter than either.
         for m in msgs[:-1]:
-            packets = list(qv.iter_opus_frames(m["data"]))
+            parsed = qa.parse_app_data_message(m["data"])
+            assert parsed is not None and parsed.session_id == call.session_id
+            packets = list(qv.iter_opus_frames(parsed.data or b""))
             assert 1 <= len(packets) <= qv.BATCH_MAX_FRAMES
             assert sum(len(p) + 2 for p in packets) >= qv.BATCH_MIN_BYTES \
                 or len(packets) == qv.BATCH_MAX_FRAMES
-        last_packets = list(qv.iter_opus_frames(msgs[-1]["data"]))
+        last_parsed = qa.parse_app_data_message(msgs[-1]["data"])
+        assert last_parsed is not None and last_parsed.session_id == call.session_id
+        last_packets = list(qv.iter_opus_frames(last_parsed.data or b""))
         assert len(last_packets) <= qv.BATCH_MAX_FRAMES
 
         # guard anchored on the first outbound frame (§B.3)
@@ -305,7 +309,9 @@ def test_write_streams_paced_type21_batches_then_finish_flushes_tail(monkeypatch
         assert call.idle_handle is not None     # watchdog re-armed
 
         # round-trip: everything sent decodes back to intelligible PCM
-        concat = b"".join(m["data"] for m in ad._rest.spixi(21))
+        concat = b"".join(
+            (qa.parse_app_data_message(m["data"]).data or b"")
+            for m in ad._rest.spixi(21))
         decoded = qv.SpixiOpusCodec().decode_payload(concat)
         assert len(decoded) % qv.FRAME_BYTES == 0
         assert qv.frame_rms(decoded) > 100
@@ -347,6 +353,7 @@ def test_paced_sends_stop_within_one_slice_on_cancel(monkeypatch):
     async def run():
         ad = make_adapter(make_config())
         await accept_call(ad)
+        monkeypatch.setattr(qa, "PLAYBACK_PREBUFFER_S", 0.0)
         pacer = TrippingPacer(stop_after=2)
         monkeypatch.setattr(qa, "paced_sleep", pacer)
         h = await ad.begin_streaming_tts(PEER, fmt24())

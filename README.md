@@ -24,6 +24,12 @@ connects through Hermes' happy-eyeballs socket wrapper; inbound events use an em
 (Hermes' native session admission rejects custom metadata keys); successful inbound chats send
 automatic `msgRead` receipts (type 8).
 
+**v0.2.3 (Spixi voice-call audio quality):** outbound Opus AppData is wrapped in the Spixi
+`AppDataMessage` envelope; 4 s Opus-silence keepalive prevents Spixi's 10 s media watchdog from
+dropping calls during listening/thinking; active calls force auto-TTS; streaming PCM uses a
+stateful resampler (phase/byte carry across odd-sized provider chunks) and absolute-deadline
+pacing with 0.25 s prebuffer so playback runs at true real time without underrun crackle.
+
 **v0.2.2 (Spixi file transfer):** outbound packets default to Spixi's fixed 102400 bytes
 (`QUIXI_FILE_PACKET_SIZE`), and large `sendSpixiMessage` payloads use QuIXI's JSON-RPC POST
 endpoint at `/` so the ~205 KB hex fileData never hits URL-length limits. Confirmed live with
@@ -472,7 +478,7 @@ hermes plugins validate . --install-deps                 # manifest + security s
 hermes plugins doctor .                                  # load check
 ```
 
-Current suite status (2026-12-22): **298 unit/integration tests passed**; mock end-to-end
+Current suite status (2026-12-22): **300 unit/integration tests passed**; mock end-to-end
 harnesses: `scripts/verify_mock_e2e.py` → **22/22** (v0.1 flows, unchanged) and
 `scripts/verify_v02_e2e.py` → **37/37** (streaming TTS decode round trip, live barge-in abort,
 file transfers both directions over real MQTT, parity surface). Exact outputs:

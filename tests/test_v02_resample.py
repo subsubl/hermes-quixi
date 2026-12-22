@@ -257,3 +257,47 @@ def test_paced_sleep_midflight_cancel_within_one_slice():
 def test_pace_slice_constant_is_small():
     assert 0 < st.PACE_SLICE_S <= 0.05
     assert st.BARGE_IN_GUARD_S == 0.25
+
+# --------------------------------------------------------------------------
+# StreamingPCM16Resampler — phase/byte continuity across odd-sized chunks
+# --------------------------------------------------------------------------
+
+
+def test_streaming_resampler_matches_whole_buffer_on_odd_chunks():
+    """Provider PCM chunks are arbitrary byte counts (often odd). The streaming
+    resampler must carry the trailing byte AND interpolation phase so the result
+    is bit-identical to resampling the concatenated buffer in one pass."""
+    n_src = 4410  # 0.1 s @ 44.1 kHz
+    pcm = _pcm16(_sine_samples(n_src, freq=440.0))
+    whole = qv.resample_pcm16(pcm, 44100, 16000)
+    rs = qv.StreamingPCM16Resampler(44100, 16000)
+    # deliberately odd, varying chunk sizes (1178, 1369, 889, ... = real Fish chunks)
+    chunks: list[bytes] = []
+    sizes = [1178, 1369, 889, 1363, 1369, 1369, 373]
+    pos, i = 0, 0
+    while pos < len(pcm):
+        size = sizes[i % len(sizes)]
+        chunks.append(pcm[pos:pos + size])
+        pos += size
+        i += 1
+    streamed = b"".join(rs.feed(c) for c in chunks)
+    assert streamed == whole
+    assert len(streamed) == len(whole)
+
+
+def test_streaming_resampler_is_not_stateless_per_chunk():
+    """Regression: per-chunk stateless resampling misaligns after the first odd
+    chunk and turns speech into loud noise (observed as Spixi call crackle)."""
+    n_src = 8820  # 0.2 s @ 44.1 kHz
+    pcm = _pcm16(_sine_samples(n_src, freq=440.0, amp=0.5))
+    # split into odd-sized chunks
+    chunks = [pcm[i:i + 1369] for i in range(0, len(pcm), 1369)]
+    rs = qv.StreamingPCM16Resampler(44100, 16000)
+    streamed = b"".join(rs.feed(c) for c in chunks)
+    whole = qv.resample_pcm16(pcm, 44100, 16000)
+    assert streamed == whole
+    # the stateless per-chunk path must NOT equal whole (this is the old bug);
+    # verify our fix is actually doing cross-chunk alignment.
+    stateless = b"".join(qv.resample_pcm16(c, 44100, 16000) for c in chunks)
+    assert streamed == whole
+    assert stateless != whole
