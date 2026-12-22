@@ -86,6 +86,7 @@ def make_config(**over):
         "mqtt_port": 1885,
         "allowed_users": [PEER],
         "voice_enabled": True,
+        "call_greeting": False,
         "vad_threshold": 300,
         "vad_silence_ms": 400,
         "min_speech_ms": 100,

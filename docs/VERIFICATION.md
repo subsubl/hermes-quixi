@@ -15,7 +15,7 @@ record of its own pass.
 
 | Suite | Command | Result (current) |
 |---|---|---|
-| Unit/integration (pytest) | `python -m pytest -q` | **300 passed** in ~13s (exit 0) |
+| Unit/integration (pytest) | `python -m pytest -q` | **302 passed** in ~13s (exit 0) |
 | Mock end-to-end (v0.1 flows) | `python scripts/verify_mock_e2e.py` | **22/22 checks passed** (~7s, exit 0) |
 | Mock end-to-end (v0.2 flows) | `python scripts/verify_v02_e2e.py` | **37/37 checks passed** (~9s, exit 0) |
 | Plugin validation | `hermes plugins validate . --install-deps` | **Validation passed.** — no `private` core-import findings (exit 0) |
@@ -713,3 +713,22 @@ Gates at release: `pytest -q` → **300 passed**; `verify_mock_e2e.py` → **22/
 `verify_v02_e2e.py` → **37/37** (streaming type-21 checks updated to unwrap
 `AppDataMessage`); version `0.2.3` in `plugin.yaml` / `pyproject.toml` /
 `docs/CATALOG-ENTRY.yaml`; release tag `v0.2.3`.
+
+## v0.2.4 — Spixi call greeting ready before pickup (2026-12-22)
+
+- The fixed friend-style greeting (`"Hey, good to hear from you. What's up?"`) is synthesized
+  through Hermes' configured TTS tool and cached as 16 kHz mono PCM. It is prewarmed at plugin
+  connect (`quixi: greeting cached (2.17s of audio)`), and an incoming `AppRequest` awaits the
+  greeting before sending `appRequestAccept` — so the caller keeps ringing until audio is ready,
+  then hears the hello immediately on pickup.
+- Greeting uses the call's own Opus encoder and shared pacer; keepalive silence now also goes
+  through that same encoder (continuous decoder state), removing the brief switch artifact at
+  the start of speech.
+- Added `QUIXI_CALL_GREETING` (default `true`); tests cover delayed accept until greeting ready,
+  post-accept greeting AppData, and disabled mode.
+- Voice-turn guidance (Hermes `voice.instructions`, `concise_responses: false`): before tool use
+  the agent speaks a brief acknowledgement (`"Let me check that"`) so callers hear work started.
+
+Gates at release: `pytest -q` → **302 passed**; `verify_mock_e2e.py` → **22/22**;
+`verify_v02_e2e.py` → **37/37**; version `0.2.4` in `plugin.yaml` / `pyproject.toml` /
+`docs/CATALOG-ENTRY.yaml`; release tag `v0.2.4`.

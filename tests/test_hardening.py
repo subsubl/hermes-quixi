@@ -124,6 +124,7 @@ def make_config(allowed=(PEER, PEER_B, PEER_C), **over):
         "mqtt_port": 1885,
         "allowed_users": list(allowed),
         "voice_enabled": True,
+        "call_greeting": False,
         "vad_threshold": 300,
         "vad_silence_ms": 400,
         "min_speech_ms": 100,

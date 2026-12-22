@@ -242,6 +242,7 @@ async def main() -> int:
             "mqtt_port": MQTT_PORT,
             "allowed_users": [PEER],  # LIST form (task spec); fix verified here
             "voice_enabled": True,
+            "call_greeting": False,
             "vad_threshold": 300,
             "vad_silence_ms": 400,
             "min_speech_ms": 100,
@@ -325,8 +326,16 @@ async def main() -> int:
         tts_pcm = await qv.decode_audio_file_to_pcm16k(TTS_MP3)
         expected_packets = max(1, len(tts_pcm) // qv.FRAME_BYTES)
 
+        def t21_payloads():
+            bodies = []
+            for p in mock_spixi(21):
+                parsed = qa.parse_app_data_message(bytes.fromhex(p.get("data", "")))
+                if parsed is not None:
+                    bodies.append(parsed.data or b"")
+            return bodies
+
         def t21_concat():
-            return b"".join(bytes.fromhex(p.get("data", "")) for p in mock_spixi(21))
+            return b"".join(t21_payloads())
 
         voice_events = [e for e in ad.captured if e.message_type == qa.MessageType.VOICE]
         if voice_events:
@@ -366,7 +375,7 @@ async def main() -> int:
             got_t21,
         )
         if got_t21:
-            concatenated = b"".join(bytes.fromhex(p.get("data", "")) for p in mock_spixi(21))
+            concatenated = t21_concat()
             packets = list(qv.iter_opus_frames(concatenated))
             decoded = qv.SpixiOpusCodec().decode_payload(concatenated)
             ok_frames = (

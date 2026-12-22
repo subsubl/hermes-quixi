@@ -53,6 +53,7 @@ VAD_THRESHOLD_PLAYBACK_MIN, VAD_THRESHOLD_PLAYBACK_MAX = 0, 32767
 DEFAULT_BARGE_IN_GUARD_S = 0.25  # suppress barge-in this long after our first outbound frame
 BARGE_IN_GUARD_S_MIN, BARGE_IN_GUARD_S_MAX = 0.0, 10.0
 DEFAULT_STREAMING_TTS_ENABLED = True  # streaming stays on whenever a call + provider allow it
+DEFAULT_CALL_GREETING = True  # speak a short friend-style hello right after answering a call
 
 # v0.2 file-transfer settings (PLAN-V0.2 §D; M2-row bounded parsing + warnings).
 def _default_files_dir() -> str:
@@ -159,6 +160,7 @@ class QuixiSettings:
     vad_threshold_playback: int = DEFAULT_VAD_THRESHOLD_PLAYBACK
     barge_in_guard_s: float = DEFAULT_BARGE_IN_GUARD_S
     streaming_tts_enabled: bool = DEFAULT_STREAMING_TTS_ENABLED
+    call_greeting: bool = DEFAULT_CALL_GREETING
     files_dir: str = DEFAULT_FILES_DIR
     files_auto_accept: bool = DEFAULT_FILES_AUTO_ACCEPT
     files_notify_offers: bool = DEFAULT_FILES_NOTIFY_OFFERS
@@ -242,6 +244,10 @@ class QuixiSettings:
                  DEFAULT_STREAMING_TTS_ENABLED),
             DEFAULT_STREAMING_TTS_ENABLED,
         )
+        call_greeting = as_bool(
+            read("call_greeting", "QUIXI_CALL_GREETING", DEFAULT_CALL_GREETING),
+            DEFAULT_CALL_GREETING,
+        )
         files_dir = str(read("files_dir", "QUIXI_FILES_DIR", DEFAULT_FILES_DIR) or "").strip() \
             or DEFAULT_FILES_DIR
         files_auto_accept = as_bool(
@@ -311,6 +317,7 @@ class QuixiSettings:
             vad_threshold_playback=vad_threshold_playback,
             barge_in_guard_s=barge_in_guard_s,
             streaming_tts_enabled=streaming_tts_enabled,
+            call_greeting=call_greeting,
             files_dir=files_dir,
             files_auto_accept=files_auto_accept,
             files_notify_offers=files_notify_offers,

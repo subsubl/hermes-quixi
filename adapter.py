@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import time
 import types
 import urllib.parse
@@ -112,6 +113,7 @@ THINKING_SAFETY_S = 180.0
 UTTERANCE_SETTLE_GRACE_S = 2.0
 # §3 idle-call timeout: ACTIVE with no inbound AppData for this long => send 31, CLOSED.
 IDLE_CALL_TIMEOUT_S = 120.0
+CALL_GREETING_TEXT = "Hey, good to hear from you. What's up?"
 # Spixi phone's VoIPManager hangs up after 10 s without an inbound AppData packet
 # (lastPacketReceivedCheck: lastPacketReceivedTime + 10 <= now). Send a short batch
 # of Opus silence while we are listening/thinking so the call stays alive until TTS.
@@ -222,6 +224,8 @@ class QuixiAdapter(BasePlatformAdapter):
         # Parity caches exist from construction (direct-injection tests never connect);
         # connect() reconfigures them with the profile's settings.
         self._parity: Any = ParityTracker()
+        self._greeting_pcm: Optional[bytes] = None  # cached TTS greeting (16 kHz mono s16le)
+        self._greeting_task: Optional[asyncio.Task] = None
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         if mqtt is None:
@@ -318,6 +322,10 @@ class QuixiAdapter(BasePlatformAdapter):
         self._mark_connected()
         logger.info("quixi: connected (api %s, mqtt %s:%s)",
                     settings.api_url, settings.mqtt_host, settings.mqtt_port)
+        if settings is not None and getattr(settings, "call_greeting", True):
+            # Pre-render the one-line hello in the background so the next incoming
+            # call can be answered with audio already in hand (no dead air).
+            self._spawn(self._prewarm_greeting())
         return True
 
     async def disconnect(self) -> None:
@@ -330,6 +338,9 @@ class QuixiAdapter(BasePlatformAdapter):
             task.cancel()
         if housekeeping:
             await asyncio.gather(*housekeeping, return_exceptions=True)
+        if self._greeting_task is not None and not self._greeting_task.done():
+            self._greeting_task.cancel()
+        self._greeting_task = None
         _tools_mod.clear_quixi_service()  # DD-2 bridge: tools error cleanly after teardown
         if self._files is not None:
             try:
@@ -1268,8 +1279,17 @@ class QuixiAdapter(BasePlatformAdapter):
             logger.error("quixi: cannot accept voice call from %s: %s", sender, exc)
             await self._reject_call(sender, session)
             return
-        call = ActiveCall(session_id=session, peer=sender, nickname=nick, state="active",
-                          codec_name="opus", codec_obj=codec_obj,
+        # Humans expect a hello when a friend picks up: prepare the greeting BEFORE
+        # sending appRequestAccept, so the caller keeps hearing ringback instead of
+        # connecting into 7 s of silence. Cached after the first synthesis.
+        greeting_pcm: Optional[bytes] = None
+        if settings is not None and getattr(settings, "call_greeting", True):
+            try:
+                greeting_pcm = await self._get_greeting_pcm()
+            except Exception as exc:
+                logger.warning("quixi: call greeting synthesis failed — answering without one: %s", exc)
+        call = ActiveCall(session_id=session, peer=sender, nickname=nick,
+                          state="active", codec_name="opus", codec_obj=codec_obj,
                           vad=EnergyVad(threshold=settings.vad_threshold,
                                         silence_ms=settings.vad_silence_ms,
                                         min_speech_ms=settings.min_speech_ms,
@@ -1284,7 +1304,10 @@ class QuixiAdapter(BasePlatformAdapter):
         # NOT via _spawn: the keepalive loop lives until the call closes, so it must
         # not sit in _housekeeping (which helpers/tests gather to settle short tasks).
         call.keepalive_task = asyncio.get_running_loop().create_task(self._keepalive_loop(call))
-        logger.info("quixi: voice call accepted from %s (%s)", nick, sender)
+        if greeting_pcm:
+            self._spawn(self._play_call_greeting(call, greeting_pcm))
+        logger.info("quixi: voice call accepted from %s (%s)%s", nick, sender,
+                    " — greeting ready" if greeting_pcm else "")
         # Stop-phrase Option A (PLAN §C): the gateway path has NO stop-phrase hook, so the
         # agent hangs up via quixi_end_call when the caller says goodbye/"hang up"/"stop".
         logger.info("quixi: hint — the caller can end this call by saying \"hang up\" or "
@@ -1424,33 +1447,113 @@ class QuixiAdapter(BasePlatformAdapter):
                     call.peer, IDLE_CALL_TIMEOUT_S)
         self._spawn(self._hangup_call(call, reason=f"idle {IDLE_CALL_TIMEOUT_S:g}s"))
 
+    async def _prewarm_greeting(self) -> None:
+        """Background: pre-render the cached greeting so an incoming call can be
+        answered immediately with the hello already in hand."""
+        try:
+            await self._get_greeting_pcm()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("quixi: greeting prewarm failed (will retry at call time): %s", exc)
+
+    async def _get_greeting_pcm(self) -> bytes:
+        if self._greeting_pcm is not None:
+            return self._greeting_pcm
+        if self._greeting_task is None or self._greeting_task.done():
+            self._greeting_task = asyncio.get_running_loop().create_task(
+                self._synthesize_greeting_pcm())
+        self._greeting_pcm = await self._greeting_task
+        return self._greeting_pcm
+
+    async def _synthesize_greeting_pcm(self) -> bytes:
+        """Synthesize the fixed friend-style hello through Hermes' public TTS tool
+        (configured provider/voice) and decode to 16 kHz mono s16le PCM."""
+        from tools.tts_tool import text_to_speech_tool
+
+        path = os.path.join(tempfile.gettempdir(), f"quixi-greeting-{uuid4().hex}.mp3")
+        raw = await asyncio.to_thread(
+            text_to_speech_tool, text=CALL_GREETING_TEXT, output_path=path)
+        try:
+            result = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except Exception:
+            result = {}
+        if not result.get("success"):
+            raise RuntimeError(result.get("error") or "TTS returned no greeting")
+        files = [str(p) for p in (result.get("file_paths") or [result.get("file_path")]) if p]
+        if not files or not os.path.isfile(files[0]):
+            raise RuntimeError("TTS wrote no greeting audio file")
+        try:
+            pcm = await decode_audio_file_to_pcm16k(files[0])
+        finally:
+            for p in files:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        if not pcm:
+            raise RuntimeError("greeting decoded to empty PCM")
+        logger.info("quixi: greeting cached (%.2fs of audio)", len(pcm) / 2 / TARGET_SAMPLE_RATE)
+        return pcm
+
+    async def _play_call_greeting(self, call: ActiveCall, pcm: bytes) -> None:
+        """Play the pre-rendered greeting immediately after accepting the call.
+
+        Uses the call's own Opus encoder (continuous stream state for Spixi's
+        decoder) and the shared paced pacer, then hands the line back to listening.
+        """
+        if call.state == "closed" or self._calls.get(call.peer) is not call:
+            return
+        settings = self._settings
+        call.tts_active = True
+        call.pace_deadline = 0.0
+        call.playback_cancel = asyncio.Event()
+        call.guard_until = 0.0
+        if settings is not None:
+            call.playback_vad = EnergyVad(
+                threshold=settings.vad_threshold_playback,
+                silence_ms=settings.vad_silence_ms,
+                min_speech_ms=settings.min_speech_ms,
+                max_utterance_s=settings.max_utterance_s)
+        try:
+            frames = call.codec_obj.encode_pcm(pcm) + call.codec_obj.flush()
+            await self._pump_opus_batches(call, frames, cancel=call.playback_cancel)
+            if call.state != "closed":
+                call.state = "active"
+                call.vad.reset()
+                self._arm_idle_timer(call)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("quixi: greeting playback failed for %s", call.peer)
+        finally:
+            if self._calls.get(call.peer) is call:
+                call.tts_active = False
+                call.playback_vad = None
+
     async def _keepalive_loop(self, call: ActiveCall) -> None:
         """Keep the Spixi caller's 10 s media watchdog fed while we are silent.
 
         Spixi's VoIPManager hangs up unless it receives at least one AppData packet
-        every 10 s. Our VAD waits for the caller and the agent may think for a few
-        seconds, so send a small batch of valid Opus silence frames every
-        KEEPALIVE_INTERVAL_S while no TTS playback is active. Uses a private codec
-        so it never disturbs the call codec's pending-frame buffer."""
-        try:
-            silence_codec = SpixiOpusCodec()
-            frames = silence_codec.encode_pcm(b"\x00" * int(TARGET_SAMPLE_RATE * 0.02) * 2
-                                              * KEEPALIVE_SILENCE_FRAMES)
-            if not frames:
-                return
-            payload = encode_app_data_message(
-                AppDataMessage(call.session_id, pack_opus_frames(frames)))
-        except Exception as exc:
-            logger.warning("quixi: keepalive silence init failed for %s: %s", call.peer, exc)
-            return
+        every 10 s. While listening/thinking we send a small batch of Opus silence
+        every KEEPALIVE_INTERVAL_S. The silence is encoded with the CALL's own Opus
+        encoder (only when TTS is idle) so Spixi's decoder sees one continuous stream
+        state — a separate encoder mid-call caused a brief artifact when speech began.
+        """
+        silence_pcm = b"\x00" * int(TARGET_SAMPLE_RATE * 0.02) * 2 * KEEPALIVE_SILENCE_FRAMES
         try:
             while call.state != "closed" and self._calls.get(call.peer) is call:
                 await asyncio.sleep(KEEPALIVE_INTERVAL_S)
                 if call.state == "closed" or self._calls.get(call.peer) is not call:
                     break
-                if call.tts_active or self._rest is None:
+                if call.tts_active or self._rest is None or call.codec_obj is None:
                     continue
                 try:
+                    frames = call.codec_obj.encode_pcm(silence_pcm)
+                    if not frames:
+                        continue
+                    payload = encode_app_data_message(
+                        AppDataMessage(call.session_id, pack_opus_frames(frames)))
                     await self._rest.send_spixi_message(
                         call.peer, int(SpixiMessageCode.APP_DATA), payload)
                 except asyncio.CancelledError:

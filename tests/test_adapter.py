@@ -63,6 +63,7 @@ def make_config(allowed_users=PEER, **over) -> "qa.PlatformConfig":
         "mqtt_port": 1885,
         "allowed_users": [allowed_users] if isinstance(allowed_users, str) else allowed_users,
         "voice_enabled": True,
+        "call_greeting": False,
         "vad_threshold": 300,
         "vad_silence_ms": 400,
         "min_speech_ms": 100,
@@ -500,3 +501,48 @@ def test_allowed_users_string_form_works():
     settings = qa.QuixiSettings.from_config(cfg)
     assert settings.is_sender_allowed(PEER) is True
     assert settings.is_sender_allowed(OTHER) is False
+
+def test_call_greeting_prepared_before_accept_then_played(monkeypatch):
+    """Answering is held until the greeting audio is ready; then the call is
+    accepted and the cached greeting is sent as type-21 AppData immediately."""
+    async def run():
+        ad = make_adapter(make_config(call_greeting=True))
+        gate = asyncio.Event()
+        pcm = b"\x00\x00" * 320  # 20 ms of silence, one Opus frame
+
+        async def fake_synth():
+            await gate.wait()
+            return pcm
+
+        monkeypatch.setattr(ad, "_synthesize_greeting_pcm", fake_synth)
+        task = asyncio.create_task(
+            ad._handle_event("AppRequest", apprequest_payload(PEER, SESSION)))
+        await asyncio.sleep(0.05)
+        assert ad._rest.spixi(28) == [], "must not answer before the greeting is ready"
+        assert PEER not in ad._calls
+        gate.set()
+        await task
+        assert len(ad._rest.spixi(28)) == 1
+        assert PEER in ad._calls
+        await asyncio.sleep(0.05)
+        msgs = ad._rest.spixi(21)
+        assert msgs, "prepared greeting must be sent right after accept"
+        for m in msgs:
+            parsed = qa.parse_app_data_message(m["data"])
+            assert parsed is not None and parsed.session_id == SESSION
+        assert ad._greeting_pcm == pcm
+        ad._close_call(ad._calls[PEER])
+
+    asyncio.run(run())
+
+
+def test_call_greeting_disabled_by_config():
+    async def run():
+        ad = make_adapter(make_config(call_greeting=False))
+        await ad._handle_event("AppRequest", apprequest_payload(PEER, SESSION))
+        assert len(ad._rest.spixi(28)) == 1
+        assert PEER in ad._calls
+        assert ad._rest.spixi(21) == []
+        ad._close_call(ad._calls[PEER])
+
+    asyncio.run(run())

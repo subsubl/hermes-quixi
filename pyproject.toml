@@ -1,6 +1,6 @@
 [project]
 name = "hermes-quixi"
-version = "0.2.3"
+version = "0.2.4"
 description = "Hermes Agent platform plugin: Spixi/Ixian chat and VoIP voice calls through a local QuIXI node (REST + MQTT)."
 readme = "README.md"
 license = { text = "MIT" }

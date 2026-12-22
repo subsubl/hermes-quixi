@@ -1,7 +1,7 @@
 name: quixi
 label: QuIXI
 kind: platform
-version: "0.2.3"
+version: "0.2.4"
 description: >
   Chat with Hermes from the Spixi app and place/receive Spixi VoIP voice
   calls through your own QuIXI node (Ixian network). Text messages and
@@ -110,6 +110,10 @@ optional_env:
   - name: QUIXI_VOICE_STREAMING_TTS
     description: "Enable clause-by-clause streaming TTS during Spixi voice calls (default true; false = whole-file voice replies only)."
     prompt: "Enable streaming TTS in calls? (true/false)"
+    password: false
+  - name: QUIXI_CALL_GREETING
+    description: "Speak a short greeting right after answering a Spixi voice call (default true)."
+    prompt: "Greet the caller when answering? (true/false)"
     password: false
   - name: QUIXI_FILES_DIR
     description: "Directory for received files (default <hermes home>/quixi-files; created mode 0700, symlinked dirs refused; filenames sanitized and containment-checked)."

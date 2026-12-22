@@ -320,6 +320,7 @@ def _settings(files_dir: str, **over):
         "api_url": "http://127.0.0.1:8101",
         "allowed_users": [PEER],
         "voice_enabled": True,
+        "call_greeting": False,
         "files_dir": files_dir,
         "vad_threshold": 300, "vad_silence_ms": 400, "min_speech_ms": 100,
     })

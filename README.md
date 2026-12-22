@@ -24,6 +24,12 @@ connects through Hermes' happy-eyeballs socket wrapper; inbound events use an em
 (Hermes' native session admission rejects custom metadata keys); successful inbound chats send
 automatic `msgRead` receipts (type 8).
 
+**v0.2.4 (Spixi call greeting):** before accepting an incoming call, the QuIXI plugin prepares
+(caches/pre-renders) a short friend-style spoken greeting via the configured TTS provider, so the
+caller keeps hearing ringback until the hello is ready and hears it immediately on pickup; the
+call's own Opus encoder is also used for keepalive silence so Spixi's decoder sees one continuous
+stream. Adds `QUIXI_CALL_GREETING` (default true).
+
 **v0.2.3 (Spixi voice-call audio quality):** outbound Opus AppData is wrapped in the Spixi
 `AppDataMessage` envelope; 4 s Opus-silence keepalive prevents Spixi's 10 s media watchdog from
 dropping calls during listening/thinking; active calls force auto-TTS; streaming PCM uses a
@@ -478,7 +484,7 @@ hermes plugins validate . --install-deps                 # manifest + security s
 hermes plugins doctor .                                  # load check
 ```
 
-Current suite status (2026-12-22): **300 unit/integration tests passed**; mock end-to-end
+Current suite status (2026-12-22): **302 unit/integration tests passed**; mock end-to-end
 harnesses: `scripts/verify_mock_e2e.py` → **22/22** (v0.1 flows, unchanged) and
 `scripts/verify_v02_e2e.py` → **37/37** (streaming TTS decode round trip, live barge-in abort,
 file transfers both directions over real MQTT, parity surface). Exact outputs:

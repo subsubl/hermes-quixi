@@ -255,6 +255,7 @@ async def main() -> int:
             "mqtt_port": MQTT_PORT,
             "allowed_users": [PEER],  # LIST form
             "voice_enabled": True,
+            "call_greeting": False,
             "vad_threshold": 300,
             "vad_silence_ms": 400,
             "min_speech_ms": 100,
