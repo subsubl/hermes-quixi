@@ -1,4 +1,4 @@
-# PR: plugin-catalog: add quixi v0.2.4 (Spixi/Ixian chat + voice + files via QuIXI)
+# PR: plugin-catalog: add quixi v0.3.0 (Spixi/Ixian chat + voice + files via QuIXI)
 
 ## What this PR does
 
@@ -24,13 +24,13 @@ QuIXI node:
   read-only via `quixi_message_events`; funds/transaction topics render as notifications
   ONLY (the plugin never constructs, signs or sends transactions).
 - **Tools**: `quixi_status`, `quixi_contacts`, `quixi_send_message`, `quixi_get_messages`,
-  `quixi_add_contact`, `quixi_accept_contact`, `quixi_remove_contact`, plus 11 v0.2 tools:
-  `quixi_end_call`, `quixi_send_file`, `quixi_accept_file`, `quixi_reject_file`,
+  `quixi_add_contact`, `quixi_accept_contact`, `quixi_remove_contact`, plus 12 v0.2/v0.3 tools:
+  `quixi_call`, `quixi_end_call`, `quixi_send_file`, `quixi_accept_file`, `quixi_reject_file`,
   `quixi_react`, `quixi_delete_message`, `quixi_send_typing`, `quixi_mark_read`,
   `quixi_send_chat_stream`, `quixi_avatar`, `quixi_message_events`.
 
-Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `e90e55b0260a71a42a88021afbae349b92fa5933`,
-version 0.2.4, release tag `v0.2.4`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
+Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `PIN_SHA_PLACEHOLDER`,
+version 0.3.0, release tag `v0.3.0`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
 built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Hermes surfaces used
@@ -83,10 +83,10 @@ built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Verification
 
-Results below were re-run on 2026-12-22 against the v0.2.4 checkout (v0.1 hardening slices +
+Results below were re-run on 2026-12-22 against the v0.3.0 checkout (v0.1 hardening slices +
 v0.2 features; 0.2.1 live-gateway fixes + 0.2.2 Spixi packet-size/JSON-RPC POST fix + 0.2.3
 voice-call envelope/keepalive/auto-TTS/streaming-resampler/pacing fixes + 0.2.4 pre-rendered
-call greeting). Test fixtures and the mock
+call greeting + 0.3.0 outgoing quixi_call, pre-rendered callback messages, continuous comfort noise and sustained-speech barge-in). Test fixtures and the mock
 QuIXI node are vendored in-repo (`tests/fixtures/`, `tests/mock_quixi.py`) with portable,
 `__file__`-relative paths, so a fresh clone plus a Hermes core checkout reproduces
 everything except the live-node smoke. Full command outputs: `docs/VERIFICATION.md`.
@@ -115,13 +115,13 @@ bidirectional file transfer, Spixi parity surface) added 115 more tests on top.
       then restart Hermes); with the plugin's deps present in the runtime it prints **OK**.
       Not an unconditional OK on a bare checkout — though manifest/discovery/import/
       registration health is unaffected either way.
-- [x] `python -m pytest -q` → **302 passed** (exit 0; re-run 2026-12-22) without a live
+- [x] `python -m pytest -q` → **309 passed** (exit 0; re-run 2026-12-22) without a live
       QuIXI/broker: protocol/codec/VAD/resampler units, adapter tests with mocked REST and
       injected MQTT events (allowlist accept/reject, VOICE event mapping, Opus framing, VAD),
       the 66-test hardening suite (Talos G1/G2 + Teto M1–M3/L1–L6), the 17-test B2
       failure-row suite (REST down, MQTT down, opuslib missing) and the 115-test v0.2 suites
       (resample/streaming-TTS seam/barge-in, file-transfer state machines both directions,
-      parity surface + all 18 tool schemas + stdlib-only import-graph audit).
+      parity surface + all 19 tool schemas + stdlib-only import-graph audit).
 - [x] `python scripts/verify_mock_e2e.py` → **22/22 checks passed** (exit 0): real
       mosquitto + mock QuIXI REST; full call lifecycle incl. type-28/29 signaling, Opus
       stream decoded back to PCM, contact-request no-auto-accept, disconnect hangup.
@@ -151,7 +151,7 @@ integration repo, not owned by the QuIXI/Ixian vendor (ixian-platform), so we do
 ## Notes
 
 - Entry fields match `plugin-catalog/README.md` schema; `capabilities:` matches what the
-  pinned code registers exactly (18 tools, no hooks/middleware/env requirements — all config is
+  pinned code registers exactly (19 tools, no hooks/middleware/env requirements — all config is
   optional with safe loopback defaults).
-- `sha` points at the v0.2.4 call-greeting release commit
-  `e90e55b0260a71a42a88021afbae349b92fa5933`; future updates are SHA-bump PRs.
+- `sha` points at the v0.3.0 outgoing-call release commit
+  `PIN_SHA_PLACEHOLDER`; future updates are SHA-bump PRs.

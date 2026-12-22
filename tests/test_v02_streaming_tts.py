@@ -471,12 +471,12 @@ def test_barge_in_guard_window_blocks_early_probe():
         # anchor the guard as _pump would on the first outbound frame
         call.guard_until = asyncio.get_running_loop().time() + 10.0
         # loud peer speech INSIDE the guard window: ignored (echo leakage risk)
-        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(300))))
+        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(600))))
         assert h.aborted is False
         assert call.tts_active is True
         # outside the window: same audio aborts playback
         call.guard_until = 0.0
-        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(300)), "ad-g2"))
+        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(600)), "ad-g2"))
         assert h.aborted is True
         assert call.tts_active is False
         assert PEER in ad._calls and ad._rest.spixi(31) == []
@@ -504,8 +504,8 @@ def test_barge_in_abort_keeps_call_alive_no_type31_watchdog_rearmed():
         ad = make_adapter(make_config())
         call = await accept_call(ad)
         h = await ad.begin_streaming_tts(PEER, fmt24())
-        # sustained loud speech past min_speech_ms => fast abort (§B.2)
-        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(300))))
+        # sustained loud speech past the barge-in window => abort (§B.2)
+        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(600))))
         assert h.aborted is True
         assert h.abort_event.is_set()
         assert call.playback_cancel.is_set()
@@ -526,7 +526,7 @@ def test_interrupting_utterance_dispatched_as_barge_in_voice_event():
         call = await accept_call(ad)
         h = await ad.begin_streaming_tts(PEER, fmt24())
         # 1) loud onset aborts playback
-        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(300))))
+        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(600))))
         assert h.aborted is True
         # 2) the speaker keeps talking: tone+silence finalizes ONE utterance
         await ad._on_app_data(
@@ -598,7 +598,7 @@ def test_mic_frames_still_dropped_while_thinking_not_playing():
         # while PLAYING (tts_active) the same frames feed the probe instead
         h = await ad.begin_streaming_tts(PEER, fmt24())
         call.state = "active"
-        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(300)), "ad-p"))
+        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(600)), "ad-p"))
         assert h.aborted is True  # probe fired: tts_active overrides §7
 
     asyncio.run(run())
@@ -618,12 +618,36 @@ def test_legacy_send_voice_playback_is_barge_in_capable():
         assert ad._calls[PEER].tts_active is True
         assert ad._calls[PEER].playback_vad is not None
         # loud peer speech interrupts the whole-file playback too
-        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(300))))
+        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(600))))
         result = await asyncio.wait_for(task, timeout=15)
         assert result.success is False
         assert "barge-in" in (result.error or "") or "interrupted" in (result.error or "")
         call = ad._calls[PEER]
         assert call.state == "active" and call.tts_active is False
         assert ad._rest.spixi(31) == []         # still no hangup
+
+    asyncio.run(run())
+
+def test_barge_in_ignores_transient_noise_and_requires_sustained_speech():
+    """A table tap / click (brief loud impulse) must never stop playback; only a
+    sustained voiced run (~500 ms) from real speech aborts it."""
+    async def run():
+        ad = make_adapter(make_config())
+        call = await accept_call(ad)
+        h = await ad.begin_streaming_tts(PEER, fmt24())
+        call.guard_until = 0.0
+        # three sharp taps separated by short silence — cumulative energy is loud
+        # but each impulse is far shorter than the sustained-speech window.
+        for i in range(3):
+            await ad._on_app_data(appdata(
+                PEER, SESSION,
+                mic_packed(_sine_pcm16(40, amp=14000) + _silence_pcm(220)),
+                f"ad-tap-{i}"))
+            assert h.aborted is False
+            assert call.tts_active is True
+        # real sustained speech (>500 ms voiced) does interrupt
+        await ad._on_app_data(appdata(PEER, SESSION, mic_packed(_sine_pcm16(600))))
+        assert h.aborted is True
+        assert call.playback_vad is None
 
     asyncio.run(run())

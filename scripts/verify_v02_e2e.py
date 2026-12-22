@@ -362,7 +362,7 @@ async def main() -> int:
         first_out = await wait_for(lambda: len(mock_spixi(21)) > t21_mark2, timeout=10)
         check("paced type-21 frames flow while the provider writes", first_out)
         await asyncio.sleep(0.45)  # past the 0.25 s echo guard window
-        mic_loud = packed_mic(sine_pcm16(300, amp=8000, rate=16000))
+        mic_loud = packed_mic(sine_pcm16(600, amp=8000, rate=16000))
         publish("AppData", stream_message(PEER, 21, {
             "sessionId": _b64(session), "data": _b64(mic_loud), "appId": None}))
         aborted = await wait_for(lambda: handle2.aborted, timeout=5)

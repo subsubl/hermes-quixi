@@ -54,6 +54,8 @@ DEFAULT_BARGE_IN_GUARD_S = 0.25  # suppress barge-in this long after our first o
 BARGE_IN_GUARD_S_MIN, BARGE_IN_GUARD_S_MAX = 0.0, 10.0
 DEFAULT_STREAMING_TTS_ENABLED = True  # streaming stays on whenever a call + provider allow it
 DEFAULT_CALL_GREETING = True  # speak a short friend-style hello right after answering a call
+DEFAULT_CALL_DIAL_TIMEOUT_S = 30  # outgoing call rings this long before auto-cancel
+CALL_DIAL_TIMEOUT_MIN, CALL_DIAL_TIMEOUT_MAX = 5, 120
 
 # v0.2 file-transfer settings (PLAN-V0.2 §D; M2-row bounded parsing + warnings).
 def _default_files_dir() -> str:
@@ -161,6 +163,7 @@ class QuixiSettings:
     barge_in_guard_s: float = DEFAULT_BARGE_IN_GUARD_S
     streaming_tts_enabled: bool = DEFAULT_STREAMING_TTS_ENABLED
     call_greeting: bool = DEFAULT_CALL_GREETING
+    call_dial_timeout_s: int = DEFAULT_CALL_DIAL_TIMEOUT_S
     files_dir: str = DEFAULT_FILES_DIR
     files_auto_accept: bool = DEFAULT_FILES_AUTO_ACCEPT
     files_notify_offers: bool = DEFAULT_FILES_NOTIFY_OFFERS
@@ -248,6 +251,12 @@ class QuixiSettings:
             read("call_greeting", "QUIXI_CALL_GREETING", DEFAULT_CALL_GREETING),
             DEFAULT_CALL_GREETING,
         )
+        call_dial_timeout_s = as_bounded_int(
+            read("call_dial_timeout_s", "QUIXI_CALL_DIAL_TIMEOUT_S",
+                 DEFAULT_CALL_DIAL_TIMEOUT_S),
+            DEFAULT_CALL_DIAL_TIMEOUT_S, CALL_DIAL_TIMEOUT_MIN, CALL_DIAL_TIMEOUT_MAX,
+            "call_dial_timeout_s",
+        )
         files_dir = str(read("files_dir", "QUIXI_FILES_DIR", DEFAULT_FILES_DIR) or "").strip() \
             or DEFAULT_FILES_DIR
         files_auto_accept = as_bool(
@@ -318,6 +327,7 @@ class QuixiSettings:
             barge_in_guard_s=barge_in_guard_s,
             streaming_tts_enabled=streaming_tts_enabled,
             call_greeting=call_greeting,
+            call_dial_timeout_s=call_dial_timeout_s,
             files_dir=files_dir,
             files_auto_accept=files_auto_accept,
             files_notify_offers=files_notify_offers,

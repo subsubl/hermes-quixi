@@ -330,6 +330,7 @@ class EnergyVad:
         max_utterance_s: int = 30,
         frame_ms: int = 20,
         sample_rate: int = SAMPLE_RATE,
+        barge_in_gap_ms: int = 180,
     ) -> None:
         self.threshold = int(threshold)
         self.silence_ms = int(silence_ms)
@@ -338,12 +339,18 @@ class EnergyVad:
         self.sample_rate = int(sample_rate)
         self.frame_ms = int(frame_ms)
         self.frame_bytes = int(sample_rate * frame_ms / 1000) * 2
+        self.barge_in_gap_ms = int(barge_in_gap_ms)
         self._buffer = b""
         self._in_speech = False
         self._speech_pcm = b""
         self._speech_ms = 0
         self._voiced_ms = 0
         self._silence_run_ms = 0
+        # Contiguous-speech tracking for barge-in: short noise impulses
+        # (table taps, clicks, taps on the phone) reset after a brief gap instead
+        # of accumulating toward the barge-in threshold over time.
+        self._recent_voiced_ms = 0
+        self._recent_gap_ms = 0
 
     @property
     def voiced_ms(self) -> float:
@@ -352,6 +359,14 @@ class EnergyVad:
         Exposed for the barge-in playback probe (PLAN-V0.2 §B.1): sustained peer
         speech is ``voiced_ms >= min_speech_ms`` without waiting for end-of-speech."""
         return float(self._voiced_ms)
+
+    @property
+    def recent_voiced_ms(self) -> float:
+        """Voiced duration in the current CONTIGUOUS speech run (gaps up to
+        ``barge_in_gap_ms`` tolerated, longer silence resets it). Used by the
+        barge-in probe so a transient tap/click can never accumulate into an
+        interrupt — real speech must stay voiced for the full barge-in window."""
+        return float(self._recent_voiced_ms)
 
     def feed(self, pcm: bytes) -> list[bytes]:
         """Feed decoded PCM; returns finalized utterances (each a s16le PCM blob)."""
@@ -368,6 +383,13 @@ class EnergyVad:
     def _feed_frame(self, frame: bytes) -> Optional[bytes]:
         frame_ms = int(len(frame) * 1000 / (self.sample_rate * 2))
         rms = frame_rms(frame)
+        if rms >= self.threshold:
+            self._recent_voiced_ms += frame_ms
+            self._recent_gap_ms = 0
+        else:
+            self._recent_gap_ms += frame_ms
+            if self._recent_gap_ms >= self.barge_in_gap_ms:
+                self._recent_voiced_ms = 0
         if not self._in_speech:
             if rms >= self.threshold:
                 self._in_speech = True
@@ -405,6 +427,8 @@ class EnergyVad:
         self._speech_ms = 0
         self._voiced_ms = 0
         self._silence_run_ms = 0
+        self._recent_voiced_ms = 0
+        self._recent_gap_ms = 0
 
     def flush(self) -> Optional[bytes]:
         """Finalize the in-progress utterance (if speech started); otherwise None."""

@@ -1,7 +1,7 @@
 name: quixi
 label: QuIXI
 kind: platform
-version: "0.2.4"
+version: "0.3.0"
 description: >
   Chat with Hermes from the Spixi app and place/receive Spixi VoIP voice
   calls through your own QuIXI node (Ixian network). Text messages and
@@ -36,6 +36,7 @@ license: MIT
 requires_hermes: ">=1.0.4"
 provides_tools:
   - quixi_status
+  - quixi_call
   - quixi_contacts
   - quixi_send_message
   - quixi_get_messages
@@ -114,6 +115,10 @@ optional_env:
   - name: QUIXI_CALL_GREETING
     description: "Speak a short greeting right after answering a Spixi voice call (default true)."
     prompt: "Greet the caller when answering? (true/false)"
+    password: false
+  - name: QUIXI_CALL_DIAL_TIMEOUT_S
+    description: "Seconds an outgoing Spixi call rings before it is cancelled (default 30; clamp 5..120)."
+    prompt: "Outgoing call ring timeout in seconds (default 30)"
     password: false
   - name: QUIXI_FILES_DIR
     description: "Directory for received files (default <hermes home>/quixi-files; created mode 0700, symlinked dirs refused; filenames sanitized and containment-checked)."

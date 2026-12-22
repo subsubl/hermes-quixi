@@ -642,6 +642,7 @@ def test_event_log_bounded_and_reconfigure_keeps_history():
 
 
 BRIDGED_TOOLS = (
+    ("quixi_call", {"address": ""}),
     ("quixi_end_call", {"address": ""}),
     ("quixi_send_file", {"address": PEER, "path": "/tmp/x.bin"}),
     ("quixi_accept_file", {"address": PEER, "uid": "ab" * 16}),
@@ -658,7 +659,7 @@ BRIDGED_TOOLS = (
 
 def test_tool_specs_shapes_and_handler_registry():
     names = [spec[0] for spec in qtools._TOOL_SPECS]
-    assert len(names) == len(set(names)) == 18
+    assert len(names) == len(set(names)) == 19
     assert all(n.startswith("quixi_") for n in names)
     for name, description, schema, handler in qtools._TOOL_SPECS:
         assert description.strip()

@@ -546,3 +546,144 @@ def test_call_greeting_disabled_by_config():
         ad._close_call(ad._calls[PEER])
 
     asyncio.run(run())
+
+
+# --------------------------------------------------------------------------
+# Outgoing calls (quixi_call service)
+# --------------------------------------------------------------------------
+
+
+def test_outgoing_call_sends_apprequest_and_activates_on_accept():
+    async def run():
+        ad = make_adapter(make_config(call_greeting=False))
+        task = asyncio.create_task(ad._service_call(None))  # single allowed user = PEER
+        await asyncio.sleep(0.02)
+        reqs = ad._rest.spixi(22)
+        assert len(reqs) == 1 and reqs[0]["address"] == PEER
+        parsed = qa.parse_app_data_message(reqs[0]["data"])
+        assert parsed is not None and parsed.app_id == "spixi.voip"
+        assert parsed.data == b"opus|amrwb"
+        call = ad._calls[PEER]
+        assert call.state == "dialing" and call.outbound is True
+        assert task.done() is False
+
+        accept = {
+            "sender": PEER, "id": "acc-out-1",
+            "data": {"type": 28, "channel": 0, "data": _b64(
+                qa.encode_app_data_message(qa.AppDataMessage(call.session_id, b"opus")))},
+        }
+        await ad._handle_event("AppRequestAccept", accept)
+        result = await asyncio.wait_for(task, timeout=2)
+        assert result["success"] is True and result["state"] == "active"
+        assert call.state == "active" and call.dial_result == "accepted"
+        assert call.keepalive_task is not None and not call.keepalive_task.done()
+        ad._close_call(call)
+        ad._calls.pop(PEER, None)
+
+    asyncio.run(run())
+
+
+def test_outgoing_call_rejected_returns_error_and_cleans_registry():
+    async def run():
+        ad = make_adapter(make_config(call_greeting=False))
+        task = asyncio.create_task(ad._service_call(PEER))
+        await asyncio.sleep(0.02)
+        call = ad._calls[PEER]
+        reject = {
+            "sender": PEER, "id": "rej-out-1",
+            "data": {"type": 29, "channel": 0, "data": _b64(
+                qa.encode_app_data_message(qa.AppDataMessage(call.session_id, None)))},
+        }
+        await ad._handle_event("AppRequestReject", reject)
+        result = await asyncio.wait_for(task, timeout=2)
+        assert result["success"] is False and "rejected" in result["error"]
+        assert PEER not in ad._calls
+        assert ad._rest.spixi(31) == []  # peer rejected — no extra hangup needed
+
+    asyncio.run(run())
+
+
+def test_outgoing_call_timeout_hangs_up_and_returns_error():
+    async def run():
+        ad = make_adapter(make_config(call_greeting=False))
+        ad._settings.call_dial_timeout_s = 0.05  # short test ring window
+        result = await ad._service_call(PEER)
+        assert result["success"] is False and "no answer" in result["error"]
+        assert PEER not in ad._calls
+        hangups = ad._rest.spixi(31)
+        assert len(hangups) == 1 and hangups[0]["address"] == PEER
+
+    asyncio.run(run())
+
+
+def test_outgoing_call_rejects_non_allowlisted_contact():
+    async def run():
+        ad = make_adapter(make_config(call_greeting=False))
+        other = "3u8suUJ2nsNh33CfBqtYMEVjgKrgZGxGttqqNeqwwBKFCQZ6WNikGxmTX7JRmaWEU"
+        result = await ad._service_call(other)
+        assert result["success"] is False and "allowlist" in result["error"]
+        assert ad._rest.spixi(22) == []
+        assert ad._calls == {}
+
+    asyncio.run(run())
+
+
+def test_stale_streaming_tts_mark_ignored_when_new_call_epoch_active():
+    """Callback turn: streaming TTS aborted on the old (hung-up) call must not
+    suppress the whole-file spoken reply on the newly answered outgoing call."""
+    async def run():
+        ad = make_adapter(make_config(call_greeting=False))
+        await ad._handle_event("AppRequest", apprequest_payload(PEER, SESSION))
+        call = ad._calls[PEER]
+        assert ad._call_epoch >= 1
+        ad._stream_call_epoch = ad._call_epoch - 1  # stream belonged to previous call
+        ad._mark_streaming_tts_completed_turn("sess", "turn-old")
+        assert ad._streaming_tts_turn_completed("sess", "turn-old") is False
+        ad._stream_call_epoch = ad._call_epoch  # current call's own stream completes
+        ad._mark_streaming_tts_completed_turn("sess", "turn-new")
+        assert ad._streaming_tts_turn_completed("sess", "turn-new") is True
+        ad._close_call(call)
+        ad._calls.pop(PEER, None)
+
+    asyncio.run(run())
+
+
+def test_outgoing_call_plays_prerendered_message_immediately_on_answer(monkeypatch):
+    """quixi_call(message=...) synthesizes while ringing and speaks on pickup;
+    the agent's final turn reply is not auto-spoken a second time."""
+    async def run():
+        ad = make_adapter(make_config(call_greeting=True))
+        pcm = b"\x00\x00" * 320  # 20 ms report PCM
+        synth_seen = []
+
+        async def fake_synth(text):
+            synth_seen.append(text)
+            return pcm
+
+        monkeypatch.setattr(ad, "_synthesize_text_pcm", fake_synth)
+        task = asyncio.create_task(ad._service_call(PEER, message="CPU is 42 degrees."))
+        await asyncio.sleep(0.02)
+        call = ad._calls[PEER]
+        assert call.pending_announcement is not None
+        assert synth_seen == ["CPU is 42 degrees."]
+        accept = {
+            "sender": PEER, "id": "acc-out-msg",
+            "data": {"type": 28, "channel": 0, "data": _b64(
+                qa.encode_app_data_message(qa.AppDataMessage(call.session_id, b"opus")))},
+        }
+        await ad._handle_event("AppRequestAccept", accept)
+        result = await asyncio.wait_for(task, timeout=2)
+        assert result["success"] is True and result["message_queued"] is True
+        await asyncio.sleep(0.08)
+        msgs = ad._rest.spixi(21)
+        assert msgs, "callback report must be played immediately on answer"
+        for m in msgs:
+            parsed = qa.parse_app_data_message(m["data"])
+            assert parsed is not None and parsed.session_id == call.session_id
+        assert PEER in ad._announcement_peers
+        assert ad._should_auto_tts_for_chat(PEER) is False
+        ad._close_call(call)
+        ad._calls.pop(PEER, None)
+        assert PEER not in ad._announcement_peers
+
+    asyncio.run(run())

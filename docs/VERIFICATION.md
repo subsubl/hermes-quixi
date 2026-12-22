@@ -15,7 +15,7 @@ record of its own pass.
 
 | Suite | Command | Result (current) |
 |---|---|---|
-| Unit/integration (pytest) | `python -m pytest -q` | **302 passed** in ~13s (exit 0) |
+| Unit/integration (pytest) | `python -m pytest -q` | **309 passed** in ~15s (exit 0) |
 | Mock end-to-end (v0.1 flows) | `python scripts/verify_mock_e2e.py` | **22/22 checks passed** (~7s, exit 0) |
 | Mock end-to-end (v0.2 flows) | `python scripts/verify_v02_e2e.py` | **37/37 checks passed** (~9s, exit 0) |
 | Plugin validation | `hermes plugins validate . --install-deps` | **Validation passed.** — no `private` core-import findings (exit 0) |
@@ -447,7 +447,7 @@ files_transfer.py, spixi_parity.py new).
 | `tests/test_v02_streaming_tts.py` | 18 | §A/§B adapter seam: supports/begin/write/finish/abort with fake REST + real libopus codec; paced type-21 batches; finish flushes tail; abort idempotent + drops late chunks + discards encoder carry (`codec._pending == b""`); no-call fallback (supports False / begin None); supersession of second begin; tts_active idle suppression (watchdog re-arm, hangup without second poke); R7 no-streaming-during-file-transfer; §B barge-in guard window, playback threshold rejects quiet audio, abort keeps call alive with NO type 31, interrupting utterance → VOICE MessageEvent with `quixi_barge_in=True` consumed once, legacy send_voice playback also barge-in capable |
 | `tests/test_v02_protocol.py` | 23 | §D dual-shape pack/parse for types 12/13/11/10/23 (PascalCase dict AND base64/raw binary), GUID-uid round trip + `bytes.fromhex(uid)` equivalence, ReactionMessage (34) incl. legal empty string, ChatStream (53) IxiBytes/IxiVarInt tags + mapped dict, message-id + avatar helpers, garbage tolerance (parsers return None, never raise) |
 | `tests/test_v02_files.py` | 25 | §D/E outbound state machine: header(12)→accept(13)→packet0→sequential RequestFileData(11) pulls→FileFullyReceived(23); belt-and-braces all-packets-requested completion; accept-timeout & overall-deadline failure cleanup; uid/sender mismatch immunity; refusals (empty/oversize/dir/path/symlink-traversal/cap); wait=true vs wait=false service semantics; manager-less degradation. §F inbound: offer policy (allowlist AND files_auto_accept; notify TEXT-only gating), `.ixipart` temp creation/preallocation/containment, sequential receive + dedup + out-of-order drop + last-chunk clamp, stall re-request budget, completion sends type 23 `bytes.fromhex(uid)`, collision `-N` rename, PHOTO/AUDIO/VIDEO/DOCUMENT mapping + small-text inline, deadline cleanup leaves no orphans, orphan sweep/reaper, disconnect shuts manager down |
-| `tests/test_v02_parity_tools.py` | 24 | §C quixi_end_call via DD-2 service bridge (no-adapter clean error JSON; connected → type 31; single/multi-call rules; timeout cancels future, loop survives) + §G parity: ChatStream accumulation → ONE final TEXT event (+ budget eviction), MsgRead/MsgReceived/MsgReaction/MsgDelete caches + debounced typing log surfaced via `quixi_message_events`, avatar cache magic-ext/size-gate/containment/symlink refusal, FriendStatusUpdate presence heuristics + bounds, LeaveConfirmed cache clearing, funds topics NOTIFICATION-ONLY TEXT with `quixi_funds` metadata, funds-audit AST/grep assertions of no transaction signing/broadcast paths, `send_typing` override contract (type-35 ping `data == b"\x00"`, REST failure swallowed, no-adapter silent no-op), all 18 tool schemas + plugin.yaml `provides_tools` parity, stdlib-only import-graph check of tools.py (AST), no-adapter fallbacks for every bridged tool |
+| `tests/test_v02_parity_tools.py` | 24 | §C quixi_end_call via DD-2 service bridge (no-adapter clean error JSON; connected → type 31; single/multi-call rules; timeout cancels future, loop survives) + §G parity: ChatStream accumulation → ONE final TEXT event (+ budget eviction), MsgRead/MsgReceived/MsgReaction/MsgDelete caches + debounced typing log surfaced via `quixi_message_events`, avatar cache magic-ext/size-gate/containment/symlink refusal, FriendStatusUpdate presence heuristics + bounds, LeaveConfirmed cache clearing, funds topics NOTIFICATION-ONLY TEXT with `quixi_funds` metadata, funds-audit AST/grep assertions of no transaction signing/broadcast paths, `send_typing` override contract (type-35 ping `data == b"\x00"`, REST failure swallowed, no-adapter silent no-op), all 19 tool schemas + plugin.yaml `provides_tools` parity, stdlib-only import-graph check of tools.py (AST), no-adapter fallbacks for every bridged tool |
 | `scripts/verify_v02_e2e.py` (new) | 37 checks | §H real-mqtt mock flow (mosquitto :1885 + mock REST :8102): provider-simulated streaming TTS → type-21 decode round trip (90 frames, 57600 B PCM, rms 5661); live barge-in abort over paho-published loud mic AppData (no type 31, writer stops cleanly, VOICE event with `quixi_barge_in=True`); outbound file drive over REST+MQTT (R7 decline while live, sequential pulls, byte-exact reconstruction, type-23 completion `fileFullyReceived`); inbound offer→notify→tool-bridge accept(13)→packets(clamp honored)→rename→type-23→PHOTO event; funds notification; end-call via tool bridge; clean disconnect |
 
 New-test delta: 159 → **274 passed** (+115 unit tests, 0 removed, 0 xfail).
@@ -732,3 +732,24 @@ Gates at release: `pytest -q` → **300 passed**; `verify_mock_e2e.py` → **22/
 Gates at release: `pytest -q` → **302 passed**; `verify_mock_e2e.py` → **22/22**;
 `verify_v02_e2e.py` → **37/37**; version `0.2.4` in `plugin.yaml` / `pyproject.toml` /
 `docs/CATALOG-ENTRY.yaml`; release tag `v0.2.4`.
+
+## v0.3.0 — Outgoing calls, callback messages, continuous comfort noise, sustained-speech barge-in (2026-12-22)
+
+- **Outgoing calls**: new `quixi_call` tool (19 tools total) + adapter `_service_call`; sends type-22
+  `appRequest` (`AppDataMessage(session, b"opus|amrwb", appId="spixi.voip")`), waits for
+  `AppRequestAccept` (dial timeout `QUIXI_CALL_DIAL_TIMEOUT_S`, default 30 s), handles accept /
+  reject / end / unsupported codec / timeout, starts keepalive + idle timers on answer.
+- **Pre-rendered callback message**: `quixi_call(message=...)` starts Hermes TTS synthesis while
+  the phone rings; on answer the cached/generated PCM plays immediately (greeting covers any
+  remaining synthesis delay). A per-peer announcement marker suppresses duplicate final-reply TTS;
+  stale streaming-TTS completion marks from a hung-up call are ignored when a new call epoch is live.
+- **Continuous comfort noise**: keepalive changed from 4 s silence bursts to ±2 LSB Opus comfort
+  noise, 200 ms batch every 200 ms on the call's own encoder (even while user speaks), keeping
+  Spixi's decoder/AudioTrack pipeline and 10 s watchdog alive without start-of-speech artifacts.
+- **Barge-in noise immunity**: `EnergyVad.recent_voiced_ms` tracks a contiguous voiced run with
+  180 ms gap reset; `_feed_playback_probe` requires 500 ms sustained voicing. Table taps/clicks no
+  longer abort playback; real speech still interrupts after ~0.5 s.
+- **Tests**: new outbound accept/reject/timeout/allowlist/pre-rendered-message/stale-epoch tests,
+  repeated loud-tap barge-in regression; suite **309 passed**. E2E helper updated for the 500 ms
+  barge-in window; `verify_mock_e2e.py` → **22/22**, `verify_v02_e2e.py` → **37/37**.
+- Version `0.3.0` in `plugin.yaml` / `pyproject.toml` / `docs/CATALOG-ENTRY.yaml`; release tag `v0.3.0`.

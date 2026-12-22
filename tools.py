@@ -30,6 +30,7 @@ _TIMEOUT = 15
 # run_coroutine_threadsafe. Pure CLI/discovery use (no adapter) => clean error result.
 _SERVICE: dict[str, Any] = {"loop": None, "handlers": {}}
 END_CALL_TIMEOUT_S = 10.0
+CALL_TOOL_WAIT_S = 65.0  # quixi_call blocks until answered or the dial timeout (default 30 s)
 FILE_TOOL_WAIT_S = 600.0  # ceiling for quixi_send_file(wait=true) blocking waits
 
 
@@ -239,6 +240,20 @@ def _tool_end_call(args: dict, **kwargs) -> str:
     address = str(args.get("address") or "").strip() or None
     return _call_service("quixi_end_call", "end_call", {"address": address},
                          END_CALL_TIMEOUT_S)
+
+
+def _tool_call(args: dict, **kwargs) -> str:
+    """Place an outgoing Spixi VoIP call and wait until the contact answers.
+
+    Goes through the adapter's DD-2 service bridge because dialling needs the live
+    adapter (session GUID, event wait, keepalive/idle timers). On success the call is
+    active and the agent's next reply is spoken over it by the auto-TTS path.
+    ``address`` may be omitted when a single allowed user / home channel is configured.
+    """
+    address = str(args.get("address") or "").strip() or None
+    message = str(args.get("message") or "").strip() or None
+    return _call_service("quixi_call", "call",
+                         {"address": address, "message": message}, CALL_TOOL_WAIT_S)
 
 
 def _tool_send_file(args: dict, **kwargs) -> str:
@@ -503,6 +518,35 @@ _TOOL_SPECS: list[tuple[str, str, dict, Any]] = [
             "required": ["address"],
         },
         _contact_tool("/removeContact"),
+    ),
+    (
+        "quixi_call",
+        "Place an OUTGOING Spixi VoIP voice call to an allowed contact and wait until "
+        "they answer (up to the configured dial timeout). For callbacks/reports ALWAYS "
+        "put the exact words to say in `message`: it is synthesized WHILE the phone "
+        "rings and plays the moment they answer (~0.1–2 s), so the call starts talking "
+        "immediately; after the tool returns, reply with only a brief confirmation "
+        "(your final reply is not spoken again while the message plays). Use this to "
+        "call the user back after finishing work, or when they ask you to call them. "
+        "Omit address only when a single allowed user/home channel is set.",
+        {
+            "type": "object",
+            "properties": {
+                "address": {
+                    "type": "string",
+                    "description": "Base58 Spixi address to call (optional if a single "
+                                   "allowed user / home channel is configured)",
+                },
+                "message": {
+                    "type": "string",
+                    "description": "What to say when the contact answers — put your full "
+                                   "report/update here. Synthesized while ringing so it "
+                                   "plays immediately on pickup (max 6000 chars).",
+                },
+            },
+            "required": [],
+        },
+        _tool_call,
     ),
     (
         "quixi_end_call",

@@ -5,15 +5,17 @@ client of the **Ixian** S2 network) to Hermes Agent through a local **QuIXI** no
 
 - **Text chat**: message Hermes from the Spixi app on your phone; Hermes replies into your
   Spixi chats. Hermes can also send messages to your Spixi contacts.
-- **Voice calls**: Spixi VoIP calls are answered by Hermes — incoming speech is transcribed
-  (STT) and Hermes' reply is synthesized (TTS) and spoken back into the call as Opus audio,
-  clause-by-clause (**streaming TTS**), with **barge-in**: speak over the reply to interrupt it.
+- **Voice calls**: Spixi VoIP calls are answered by Hermes — or placed by Hermes with
+  `quixi_call` for callbacks — incoming speech is transcribed (STT) and Hermes' reply is
+  synthesized (TTS) and spoken back into the call as Opus audio, clause-by-clause
+  (**streaming TTS**), with **barge-in**: speak over the reply to interrupt it (sustained
+  speech only; table taps and clicks are ignored).
 - **File transfer (v0.2)**: send local files to Spixi contacts and receive files from them.
   Inbound offers are never silently accepted — auto-accept is **off** by default.
 - **Spixi parity (v0.2)**: streamed chat text, typing indicators, read/received receipts,
   reactions, message delete, avatar caching, presence/leave events — plus funds
   notifications only (the plugin never signs or sends transactions).
-- **Tools**: eighteen `quixi_*` tools (status, contacts, messaging, calls, files, parity),
+- **Tools**: nineteen `quixi_*` tools (status, contacts, messaging, calls, files, parity),
   usable from any Hermes session.
 
 The plugin talks to a QuIXI node you run yourself (REST out, MQTT in). No changes to QuIXI or
@@ -23,6 +25,15 @@ Spixi are required, and no data goes to the plugin author.
 connects through Hermes' happy-eyeballs socket wrapper; inbound events use an empty metadata map
 (Hermes' native session admission rejects custom metadata keys); successful inbound chats send
 automatic `msgRead` receipts (type 8).
+
+**v0.3.0 (outgoing calls + conversational voice):** `quixi_call` places outgoing Spixi
+VoIP calls (allowlist enforced, `QUIXI_CALL_DIAL_TIMEOUT_S` ring timeout); its optional
+`message` is synthesized while the phone rings and played the instant the callee answers,
+so callback reports start within ~0–2 s. Continuous inaudible Opus comfort noise
+(±2 LSB, 200 ms every 200 ms) keeps Spixi's decoder and 10 s watchdog alive without
+start-of-speech artifacts. Barge-in now requires a sustained 500 ms contiguous voiced run
+(short taps/clicks reset after a 180 ms gap), and stale streaming-TTS completion marks from
+a hung-up call no longer suppress the spoken reply on a callback call.
 
 **v0.2.4 (Spixi call greeting):** before accepting an incoming call, the QuIXI plugin prepares
 (caches/pre-renders) a short friend-style spoken greeting via the configured TTS provider, so the
@@ -215,7 +226,7 @@ Spixi side).
 
 ## Tools
 
-Eighteen tools, available from any Hermes session (toolset `quixi`):
+Nineteen tools, available from any Hermes session (toolset `quixi`):
 
 | Tool | Kind | Description |
 |---|---|---|
@@ -226,6 +237,7 @@ Eighteen tools, available from any Hermes session (toolset `quixi`):
 | `quixi_add_contact` | write | Send a contact request to an address (`/addContact`). |
 | `quixi_accept_contact` | write | Accept a pending contact request (`/acceptContact`). |
 | `quixi_remove_contact` | write | Remove a contact (`/removeContact`). |
+| `quixi_call` | write | Place an **outgoing** Spixi VoIP call to an allowed contact and wait for answer (dial timeout `QUIXI_CALL_DIAL_TIMEOUT_S`, default 30 s). Optional `message` is synthesized while ringing and spoken immediately on pickup; best for callback reports. `address` optional when one allowed user/home channel is configured. |
 | `quixi_end_call` | write | Hang up an active Spixi VoIP call (type 31). Omit `address` to end the only active call; with several active, the error lists them. |
 | `quixi_send_file` | write | Send a local file to a contact. `address`, `path` (absolute) required; [`channel`=0]; [`wait`=false] returns the transfer uid immediately, `wait=true` blocks until done → `{success, uid, bytes, packets, duration_s}`. Requires the quixi platform to be connected. |
 | `quixi_accept_file` | write | Accept a pending inbound file offer: `address`, `uid` (from the offer notification). Non-blocking. |
@@ -248,8 +260,9 @@ when the platform is not connected.
 
 Call flow (Spixi VoIP ⇄ Hermes):
 
-1. Your Spixi contact places a call; QuIXI publishes an `AppRequest` (Spixi message type 22,
-   app id `spixi.voip`) on MQTT with a 16-byte session id and offered codecs.
+1. Your Spixi contact places a call (or Hermes calls them with `quixi_call`); QuIXI
+   publishes/sends an `AppRequest` (Spixi message type 22, app id `spixi.voip`) with a
+   16-byte session id and offered codecs.
 2. The plugin auto-answers **only if** `QUIXI_VOICE_ENABLED` is true **and** the sender is
    allowlisted (`QUIXI_ALLOWED_USERS`, or `QUIXI_ALLOW_ALL_USERS`). Otherwise it sends an
    explicit reject (type 29) and logs it — with no allowlist configured at all, the log also
@@ -271,14 +284,16 @@ Call flow (Spixi VoIP ⇄ Hermes):
    paced at 20 ms/frame. If streaming fails before the first audible chunk, the whole-file path
    takes over unchanged (ffmpeg → PCM → Opus). The text reply is also sent as a normal Spixi
    chat message.
-6. Barge-in (v0.2): speak while Hermes is replying to interrupt it. A dedicated playback VAD
-   (higher threshold, `QUIXI_VOICE_VAD_THRESHOLD_PLAYBACK`, default 900) watches for sustained
-   speech after a 0.25 s echo-guard window (`QUIXI_VOICE_BARGE_IN_GUARD_S`); detection aborts
-   playback within one pacing slice — the call stays ALIVE (no hangup) — and your utterance is
-   dispatched as a VOICE message annotated `quixi_barge_in`. Caveat: the Spixi link is
-   half-duplex with NO echo cancellation, so your speaker audio can leak into your mic and
-   self-trigger barge-in — **headphones are recommended**; raise the playback threshold or the
-   guard window if it misfires.
+6. Barge-in (v0.3): speak while Hermes is replying to interrupt it. A dedicated playback VAD
+   (higher threshold, `QUIXI_VOICE_VAD_THRESHOLD_PLAYBACK`, default 900) watches for a
+   **sustained 500 ms contiguous voiced run** after a 0.25 s echo-guard window
+   (`QUIXI_VOICE_BARGE_IN_GUARD_S`); short taps, clicks and bumps reset after a 180 ms gap
+   and never accumulate into an interrupt. Detection aborts playback within one pacing slice
+   — the call stays ALIVE (no hangup) — and your utterance is dispatched as a VOICE message
+   annotated `quixi_barge_in`. Caveat: the Spixi link is half-duplex with NO echo
+   cancellation, so your speaker audio can leak into your mic and self-trigger barge-in —
+   **headphones are recommended**; raise the playback threshold or the guard window if it
+   misfires.
 7. Ending a call: say "hang up" / "goodbye" / "stop" — the agent ends the call with the
    `quixi_end_call` tool (see the honest limitation below). Either side sending
    `appEndSession` (type 31) tears down call state and cancels timers; on plugin/gateway
@@ -484,7 +499,7 @@ hermes plugins validate . --install-deps                 # manifest + security s
 hermes plugins doctor .                                  # load check
 ```
 
-Current suite status (2026-12-22): **302 unit/integration tests passed**; mock end-to-end
+Current suite status (2026-12-22): **309 unit/integration tests passed**; mock end-to-end
 harnesses: `scripts/verify_mock_e2e.py` → **22/22** (v0.1 flows, unchanged) and
 `scripts/verify_v02_e2e.py` → **37/37** (streaming TTS decode round trip, live barge-in abort,
 file transfers both directions over real MQTT, parity surface). Exact outputs:
