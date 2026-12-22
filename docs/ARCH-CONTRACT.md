@@ -122,7 +122,7 @@ created. Session id = 16 raw GUID bytes, carried base64 inside AppDataMessage.
 | opuslib/libopus missing | check_fn passes (opus optional); at call time reject the call with log; text chat unaffected |
 | ffmpeg failure/timeout | RuntimeError -> send_voice returns SendResult(success=False, error=...); call stays ACTIVE; log |
 | Long TTS (> call timeout window) | pacing loop must not block the event loop; per-call silence timeout (§3) is measured from last inbound frame, not from TTS start — TTS in progress suppresses the timeout |
-| Malformed/unknown MQTT payload | log at DEBUG, drop; never raise into paho thread |
+| Malformed/unknown MQTT payload | log at WARNING, drop; never raise into paho thread |
 | Decoder desync/corrupt frame | skip frame (bounded: skip up to N consecutive, then reject call with 31) |
 
 ## 9. Security invariants (non-negotiable)
@@ -155,7 +155,10 @@ created. Session id = 16 raw GUID bytes, carried base64 inside AppDataMessage.
 6. Voice: appData -> PCM -> WAV -> VOICE event; send_voice streams length-prefixed
    opus frames paced and batched per §7; state returns to ACTIVE; 180 s thinking
    timeout resets to ACTIVE; silence timeout closes call.
-7. Degradation matrix (§8) each covered by at least one test.
+7. Degradation matrix (§8) each covered by at least one test — MET 2026-12-22: the
+   REST-down / MQTT-down / opuslib-missing rows are proven by
+   `tests/test_b2_failure_rows.py` (17 tests, Talos B2 closure) and the corrupt-frame row
+   by `tests/test_hardening.py` (Talos G2); full coverage map in `docs/VERIFICATION.md`.
 8. Invariant audit (§9): grep-level check that no module reads wallet keys, no
    os.environ for secrets, no shell=True, no auto-accept path; secrets never logged.
 9. Address normalization proven for "_checksum" suffix and whitespace cases.

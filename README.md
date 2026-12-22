@@ -89,19 +89,22 @@ the profile's `config.extra` key is the fallback; otherwise the default below ap
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `QUIXI_API_URL` | `http://127.0.0.1:8001` | QuIXI REST API base URL (trailing slash stripped). |
+| `QUIXI_API_URL` | `http://127.0.0.1:8001` | QuIXI REST API base URL (trailing slash stripped). A non-loopback `http://` URL logs a warning once (still allowed) — Basic-auth credentials would travel in clear text. |
 | `QUIXI_API_USER` | *(empty)* | QuIXI REST API user (from `addApiUser` in `ixian.cfg`). HTTP Basic auth is used when a password is set. |
 | `QUIXI_API_PASSWORD` | *(empty)* | QuIXI REST API password. |
-| `QUIXI_MQTT_HOST` | `127.0.0.1` | MQTT broker host (QuIXI's `mqHost`). |
+| `QUIXI_MQTT_HOST` | `127.0.0.1` | MQTT broker host (QuIXI's `mqHost`). Plaintext, unauthenticated hop — loopback connects silently; a non-loopback host logs a warning but is allowed, and is refused when combined with `QUIXI_ALLOW_ALL_USERS` (see Security & privacy). |
 | `QUIXI_MQTT_PORT` | `1883` | MQTT broker port (QuIXI's `mqPort`). |
 | `QUIXI_ALLOWED_USERS` | *(empty)* | Comma-separated base58 Ixian addresses allowed to talk to Hermes. **Strongly recommended.** Inbound contact requests from others are logged, never auto-accepted. VoIP calls are only auto-answered for these addresses. |
-| `QUIXI_ALLOW_ALL_USERS` | `false` | Accept messages/calls from any sender (bypasses the allowlist). Not recommended. |
+| `QUIXI_ALLOW_ALL_USERS` | `false` | Accept messages/calls from any sender (bypasses the allowlist). Not recommended; with a non-loopback broker, startup is refused (connect fails before any network I/O). |
 | `QUIXI_VOICE_ENABLED` | `true` | Answer Spixi VoIP calls (subject to the allowlist policy above). Set `false` for text-only. |
-| `QUIXI_VOICE_VAD_THRESHOLD` | `600` | Voice-activity RMS threshold (int16 samples) for detecting speech in the call. |
-| `QUIXI_VOICE_VAD_SILENCE_MS` | `800` | Silence duration (ms) that ends a spoken utterance. |
-| `QUIXI_VOICE_MIN_SPEECH_MS` | `300` | Minimum speech duration (ms) before an utterance counts. |
-| `QUIXI_VOICE_MAX_UTTERANCE_S` | `30` | Maximum utterance length (s) before forced finalization. |
+| `QUIXI_VOICE_VAD_THRESHOLD` | `600` | Voice-activity RMS threshold (int16 samples) for detecting speech in the call. Clamped to 0–32767. |
+| `QUIXI_VOICE_VAD_SILENCE_MS` | `800` | Silence duration (ms) that ends a spoken utterance. Clamped to 0–10000. |
+| `QUIXI_VOICE_MIN_SPEECH_MS` | `300` | Minimum speech duration (ms) before an utterance counts. Clamped to 0–10000. |
+| `QUIXI_VOICE_MAX_UTTERANCE_S` | `30` | Maximum utterance length (s) before forced finalization. Clamped to 1–300. |
 | `QUIXI_HOME_CHANNEL` | *(empty)* | Default contact (base58 address) for unsolicited/cron delivery. |
+
+Out-of-range values for the clamped numeric settings fall back to their documented defaults
+with a warning in the log.
 
 Example env (Hermes profiles or shell):
 
@@ -192,14 +195,18 @@ Call flow (Spixi VoIP ⇄ Hermes):
    app id `spixi.voip`) on MQTT with a 16-byte session id and offered codecs.
 2. The plugin auto-answers **only if** `QUIXI_VOICE_ENABLED` is true **and** the sender is
    allowlisted (`QUIXI_ALLOWED_USERS`, or `QUIXI_ALLOW_ALL_USERS`). Otherwise it sends an
-   explicit reject (type 29) and logs it. If the sender already has an active call, the new
-   request is rejected. Codec negotiation accepts `opus` only.
+   explicit reject (type 29) and logs it — with no allowlist configured at all, the log also
+   warns and suggests `QUIXI_ALLOWED_USERS`. Malformed requests (a session id that is not
+   exactly 16 bytes) and senders that already have an active call are rejected. Codec
+   negotiation accepts `opus` only.
 3. On accept, the call opens with 16 kHz mono Opus, 20 ms frames (320 samples / 640 PCM
    bytes per frame, length-prefixed on the wire — the exact Spixi framing).
 4. Inbound audio: Opus packets are decoded to PCM, fed through an energy VAD; when your
    speech ends, the utterance is written to a WAV file and delivered to Hermes as a VOICE
    message (auto-transcribed by the Hermes gateway STT). Further mic frames are ignored
-   while the agent is "thinking" (safety timer resets after 180 s).
+   while the agent is "thinking" (safety timer resets after 180 s). A call left active
+   with no inbound audio for 120 s (and no thinking/TTS in progress) is hung up
+   automatically with `appEndSession` (type 31).
 5. Your reply: with `voice.auto_tts: true` (or `/voice on` for that chat), Hermes
    synthesizes TTS; the plugin converts the audio with ffmpeg to 16 kHz PCM, encodes Opus,
    and streams it back into the call paced at 20 ms/frame. The text reply is also sent as a
@@ -217,6 +224,9 @@ Limitations (v0.1):
   rejected and text chat continues to work.
 - Spoken replies require Hermes TTS (`voice.auto_tts: true` or `/voice on`); otherwise you
   only get the text transcript in the chat.
+- Resource limits: at most **4 concurrent active calls**; the inbound MQTT event queue is
+  bounded (1000 events, drop-on-full) and the nickname/channel caches are bounded, so a flood
+  of events or calls cannot grow memory without limit.
 
 ## Security & privacy
 
@@ -224,7 +234,17 @@ Disclosures (what runs on your machine and where data goes):
 
 - **Network**: the plugin makes HTTP calls only to the configured QuIXI REST API and opens
   an MQTT connection only to the configured broker — both loopback by default. No telemetry,
-  no usage reporting, no calls to the plugin author or any third party.
+  no usage reporting, no calls to the plugin author or any third party. A non-loopback
+  `http://` REST URL logs a warning once but is allowed: Basic-auth credentials would travel
+  in clear text.
+- **MQTT hop is a trust boundary**: the plugin's connection to the broker is plaintext TCP
+  with no authentication — no username/password, no TLS in the plugin. Anything able to
+  publish to that broker can inject or spoof chat and call events; inbound events are not
+  cryptographically authenticated to the plugin. Keep the broker on loopback or otherwise
+  locked down, and never expose it. Loopback brokers connect silently; a non-loopback
+  `QUIXI_MQTT_HOST` logs a warning but is allowed. `QUIXI_ALLOW_ALL_USERS=true` with a
+  non-loopback broker is refused outright: `connect()` returns False with a clear error and
+  performs no network I/O.
 - **Subprocess**: `ffmpeg` is invoked as a local subprocess on TTS audio files (conversion
   to 16 kHz PCM for the voice path). No shell is used; arguments are passed as an argv list.
 - **Wallet**: the plugin never reads `ixian.wal` or any key material; it only calls the
@@ -232,14 +252,19 @@ Disclosures (what runs on your machine and where data goes):
 - **Contacts**: inbound contact requests are never auto-accepted. Outgoing contact requests
   only happen via the explicit `quixi_add_contact` tool (approval-gated).
 - **Calls**: VoIP calls are auto-answered only for explicitly allowlisted contacts
-  (`QUIXI_ALLOWED_USERS`); everything else is rejected. Without an allowlist, calls are
-  rejected with a warning suggesting one.
+  (`QUIXI_ALLOWED_USERS`); everything else is rejected. Without an allowlist, every call is
+  rejected and a warning suggesting `QUIXI_ALLOWED_USERS` is logged.
 - **Credentials**: read exclusively through `agent.secret_scope.get_secret`; never from
   `.env` files, `auth.json`, or other credential stores. Secrets are never logged.
 - **Encryption**: message content is end-to-end encrypted by Ixian between the Spixi app
-  and your QuIXI node. The plugin itself only sees what your local node hands it.
+  and your QuIXI node — that protection covers the app↔node hop only. The local leg from
+  your node through the broker to the plugin carries no encryption or authentication of its
+  own (see the MQTT trust-boundary bullet above); it is safe only inside your own
+  locked-down host/network.
 - **Recommendation**: keep the REST API and MQTT broker on loopback (`apiBind`/`apiAllowIp`
   = `127.0.0.1`), set a strong `addApiUser` password, and always configure an allowlist.
+  Never expose the broker (no LAN/public bind, no port-forward): with no auth or TLS on the
+  MQTT hop, broker reachability *is* the security boundary.
 
 ## Troubleshooting
 

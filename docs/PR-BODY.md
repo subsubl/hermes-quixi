@@ -60,16 +60,32 @@ QuIXI node are vendored in-repo (`tests/fixtures/`, `tests/mock_quixi.py`) with 
 `__file__`-relative paths, so a fresh clone plus a Hermes core checkout reproduces
 everything except the live-node smoke. Full command outputs: `docs/VERIFICATION.md`.
 
+The suite absorbed two hardening rounds since the first verification (both documented with
+exact outputs in `docs/VERIFICATION.md`): **Talos G1/G2** — a 120 s idle-call timeout
+(hangup after 120 s without inbound audio, suppressed while the agent thinks or TTS
+streams) and corrupt-frame skips bounded to 3 consecutive frames before hanging up;
+**Teto M1–M3 / L1–L6** — MQTT trust-boundary disclosure and non-loopback connect guards,
+numeric-config clamps with warnings, global caps (4 concurrent calls, 1000-event inbound
+queue, bounded caches), 16-byte session-id validation, ffmpeg argv hardening and
+plain-http URL warnings — closed out by **Talos B2**, whose §8 failure-row tests cover
+REST down, MQTT down and missing opuslib.
+
 - [x] `hermes plugins validate <checkout> --install-deps` → **"Validation passed."**,
       exit 0 (manifest, declared capabilities, dependency bounds, security scan, no core
       overrides).
-- [x] `hermes plugins doctor` → **"OK: runtime discovery, manifest parsing, import, and
-      registration passed"** — `registrations: 7 tool(s), 0 hook(s)`, exit 0. Optional deps
-      (`paho-mqtt`, `httpx`, `opuslib`) are imported lazily so a bare checkout loads clean;
-      they are still required at runtime (`check_requirements` gates the platform).
-- [x] `python -m pytest -q` → **76 passed** (exit 0) without a live QuIXI/broker (mocked
-      REST + injected MQTT events: allowlist accept/reject, VOICE event mapping, Opus
-      framing, VAD).
+- [x] `hermes plugins doctor` → loads and registers: **`registrations: 7 tool(s), 0
+      hook(s)`**, exit 0. Precise caveat: on a bare checkout whose Hermes CLI runtime lacks
+      `paho-mqtt`/`opuslib`, doctor additionally prints `ERROR: Unsatisfied Python
+      requirements in this runtime` until the plugin is installed/enabled so its deps land
+      in that runtime (`hermes plugins validate <dir> --install-deps` or `hermes pm repair`,
+      then restart Hermes); with the plugin's deps present in the runtime it prints **OK**.
+      Not an unconditional OK on a bare checkout — though manifest/discovery/import/
+      registration health is unaffected either way.
+- [x] `python -m pytest -q` → **159 passed** (exit 0; re-run 2026-12-22) without a live
+      QuIXI/broker: protocol/codec/VAD units plus adapter tests with mocked REST and
+      injected MQTT events (allowlist accept/reject, VOICE event mapping, Opus framing,
+      VAD), the 66-test hardening suite (Talos G1/G2 + Teto M1–M3/L1–L6) and the 17-test
+      B2 failure-row suite (REST down, MQTT down, opuslib missing).
 - [x] `python scripts/verify_mock_e2e.py` → **22/22 checks passed** (exit 0): real
       mosquitto + mock QuIXI REST; full call lifecycle incl. type-28/29 signaling, Opus
       stream decoded back to PCM, contact-request no-auto-accept, disconnect hangup.

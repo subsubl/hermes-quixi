@@ -42,7 +42,14 @@ def _read_credentials() -> tuple[str, str, str]:
         )
         api_user = str(get_secret("QUIXI_API_USER", "") or "")
         api_password = str(get_secret("QUIXI_API_PASSWORD", "") or "")
-    except Exception:  # UnscopedSecretError, missing module, odd scope state
+    except Exception as exc:  # UnscopedSecretError, missing module, odd scope state
+        # L6 hardening: make the silent fallback-to-defaults visible in the log
+        # (never log credential VALUES — only the failure and the defaults used).
+        logger.warning(
+            "quixi tools: secret-scope credential read failed (%s: %s) — using defaults "
+            "(api_url=%s, no Basic auth); run inside a scoped gateway environment or set "
+            "QUIXI_API_USER/QUIXI_API_PASSWORD there for real credentials",
+            type(exc).__name__, exc, DEFAULT_API_URL)
         api_url = DEFAULT_API_URL
         api_user = ""
         api_password = ""

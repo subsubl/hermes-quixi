@@ -58,6 +58,7 @@ optional string app_id  -- .NET BinaryWriter.Write(string): 7-bit encoded byte l
 
 ### QuIXI MQTT topics (published by QuIXI `StreamProcessor.cs`; default broker localhost:1883; topic name = exact string, QoS 0, not retained)
 Topics to subscribe: `Chat`, `AppRequest`, `AppData`, `AppRequestAccept`, `AppRequestReject`, `AppEndSession`, `RequestAdd2`, `AcceptAdd2`, `Nick`, `FriendStatusUpdate`.
+Connection details: clean session, QoS 0, plaintext TCP without broker auth or TLS (the plugin never sets credentials) — treat the broker as a local trust boundary (see Config defaults → security posture).
 
 Payload = JSON of `StreamMessage` (Newtonsoft):
 ```json
@@ -132,6 +133,8 @@ Payload = JSON of `StreamMessage` (Newtonsoft):
 ### Config defaults (adapter + tools)
 `QUIXI_API_URL=http://127.0.0.1:8001`, `QUIXI_API_USER=""`, `QUIXI_API_PASSWORD=""`, `QUIXI_MQTT_HOST=127.0.0.1`, `QUIXI_MQTT_PORT=1883`, `QUIXI_ALLOWED_USERS=""` (comma-separated base58 addresses), `QUIXI_ALLOW_ALL_USERS=false`, `QUIXI_VOICE_ENABLED=true`, `QUIXI_VOICE_VAD_THRESHOLD=600` (int16 RMS), `QUIXI_VOICE_VAD_SILENCE_MS=800`, `QUIXI_VOICE_MIN_SPEECH_MS=300`, `QUIXI_VOICE_MAX_UTTERANCE_S=30`, `QUIXI_HOME_CHANNEL=""`.
 Config resolution: the scoped `QUIXI_*` env var wins over `config.extra` via `extra_or_secret(extra, "<extra_key>", "<ENV>")` (env → YAML extra → default); parse bool truthy {"1","true","yes","on"}; ints guarded.
+Range clamps on the numeric voice settings: `QUIXI_VOICE_VAD_THRESHOLD` 0..32767 (default 600), `QUIXI_VOICE_VAD_SILENCE_MS` 0..10000 (default 800), `QUIXI_VOICE_MIN_SPEECH_MS` 0..10000 (default 300), `QUIXI_VOICE_MAX_UTTERANCE_S` 1..300 (default 30). Out-of-range values fall back to the default with a warning log.
+Security posture: the MQTT connection is plaintext TCP — no broker username/password, no TLS in the plugin. The broker is a trust boundary: anyone able to publish to it can inject/spoof chat and call events, and inbound events are not cryptographically authenticated to the plugin. Loopback configurations connect silently. A non-loopback `QUIXI_MQTT_HOST` logs a warning but is allowed; `QUIXI_ALLOW_ALL_USERS=true` with a non-loopback broker makes `connect()` refuse — returns False with a clear error, zero network I/O. A resolved `api_url` that is `http://` and non-loopback logs a warning once (Basic-auth credentials in clear text) but is allowed.
 
 ## Voice call state machine (adapter)
 - Auto-answer policy (secure default): accept a VoIP `AppRequest` only if `voice_enabled` AND sender is explicitly allowed: `allow_all` OR sender base58 in `QUIXI_ALLOWED_USERS`. Otherwise send `appRequestReject` (type 29, AppDataMessage(session, None), flags true,true,true,false) and log. If no allowlist at all configured, log a warning suggesting `QUIXI_ALLOWED_USERS` and reject.
@@ -142,6 +145,16 @@ Config resolution: the scoped `QUIXI_*` env var wins over `config.extra` via `ex
 - Inbound `AppData` matching active call: decode payload to Opus frames → PCM; feed VAD. On utterance final: state="thinking"; create WAV; `await self.handle_message(MessageEvent(...VOICE...))`. Ignore further mic frames while state=="thinking". Safety timer: if still thinking after 180 s reset to "active" (log warning). `send_voice` after streaming sets state="active" and resets VAD/utterance buffer for the next spoken turn.
 - Inbound `AppRequestAccept`/`AppRequestReject`/`AppEndSession`: for matching session cleanup call and cancel timers; on disconnect send `appEndSession` (type 31, AppDataMessage(session, None), flags True,True,False,False) for each active call best effort.
 - Missing `opuslib`/libopus at call time: reject the call (log error/message) — text chat still works.
+- Validate inbound signaling: a call request's session id must be exactly 16 bytes (Spixi GUID size); anything else is rejected as malformed.
+- Enforce `MAX_ACTIVE_CALLS = 4` concurrent active calls; requests beyond the cap are rejected (type 29) and logged.
+- VAD parameters (threshold, silence, min speech, max utterance) are the range-clamped setting values — see Config defaults.
+
+## Resource bounds (flood hygiene)
+
+- The inbound MQTT dispatch queue is bounded: 1000 pending events, drop-on-full (events
+  arriving while saturated are discarded — never unbounded growth).
+- Nickname / last-channel caches (`_nicks`, `_last_channel`) are bounded with oldest-entry eviction.
+- Concurrent active calls are capped at `MAX_ACTIVE_CALLS = 4` (see voice state machine).
 
 ## Audio helpers (quixi_voice.py)
 - Lazy `import opuslib` inside functions; if ImportError raise `OpusUnavailable` with message "pip install opuslib and system libopus (e.g. apt install libopus0)".

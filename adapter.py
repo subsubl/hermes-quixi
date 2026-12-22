@@ -8,7 +8,9 @@ import json
 import logging
 import os
 import sys
+import time
 import types
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Optional
 from uuid import uuid4
@@ -59,7 +61,8 @@ AppDataMessage, SpixiMessageCode = _protocol.AppDataMessage, _protocol.SpixiMess
 encode_app_data_message, normalize_address = (
     _protocol.encode_app_data_message, _protocol.normalize_address)
 parse_app_data_message = _protocol.parse_app_data_message
-EnergyVad, OpusUnavailable = _voice.EnergyVad, _voice.OpusUnavailable
+EnergyVad, OpusUnavailable, CorruptStreamError = (
+    _voice.EnergyVad, _voice.OpusUnavailable, _voice.CorruptStreamError)
 SpixiOpusCodec, decode_audio_file_to_pcm16k = _voice.SpixiOpusCodec, _voice.decode_audio_file_to_pcm16k
 pack_opus_frames, pcm_to_wav_bytes = _voice.pack_opus_frames, _voice.pcm_to_wav_bytes
 BATCH_MIN_BYTES, BATCH_MAX_FRAMES = _voice.BATCH_MIN_BYTES, _voice.BATCH_MAX_FRAMES
@@ -68,6 +71,16 @@ FRAME_PACING_S = _voice.FRAME_PACING_S
 TOPICS = ("Chat", "AppRequest", "AppData", "AppRequestAccept", "AppRequestReject",
           "AppEndSession", "RequestAdd2", "AcceptAdd2", "Nick", "FriendStatusUpdate")
 THINKING_SAFETY_S = 180.0
+# §3 idle-call timeout: ACTIVE with no inbound AppData for this long => send 31, CLOSED.
+IDLE_CALL_TIMEOUT_S = 120.0
+
+# Hardening constants (module-level for testability; tests may monkeypatch).
+MAX_ACTIVE_CALLS = 4  # M3: global concurrent-call cap; excess AppRequests get type-29 rejects
+INBOUND_QUEUE_MAXSIZE = 1000  # M3: bounded MQTT->loop queue; drop-on-full, never blocks paho/loop
+QUEUE_DROP_WARN_INTERVAL_S = 60.0  # M3: rate limit for inbound queue-full warnings
+CACHE_MAX_ENTRIES = 1000  # M3: _nicks / _last_channel cap (insertion-order prune, oldest first)
+SESSION_ID_LEN = 16  # L2: Spixi VoIP session GUID size; wrong-length sessions are rejected
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})  # M1/L3 trust-boundary checks
 
 
 @dataclass
@@ -83,6 +96,9 @@ class ActiveCall:
     vad: Any = None
     thinking_task: Optional[asyncio.Task] = None
     safety_handle: Optional[asyncio.TimerHandle] = None
+    idle_handle: Optional[asyncio.TimerHandle] = None
+    last_inbound: float = 0.0  # loop.time() of the last inbound AppData frame (idle watchdog)
+    tts_active: bool = False  # send_voice/TTS in progress suppresses the idle timeout (§8)
 
 
 def _spixi_payload(payload: Any) -> dict:
@@ -103,6 +119,30 @@ def _cancel_thinking(call: ActiveCall) -> None:
     call.thinking_task = None
 
 
+def _cancel_idle_timer(call: ActiveCall) -> None:
+    if call.idle_handle is not None:
+        call.idle_handle.cancel()
+        call.idle_handle = None
+
+
+def _is_loopback_host(host: Any) -> bool:
+    """True for localhost / 127.0.0.0-8 / ::1 spellings (bracketed IPv6 and trailing dot tolerated)."""
+    text = str(host or "").strip().lower().rstrip(".")
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    return text in LOOPBACK_HOSTS or text.startswith("127.")
+
+
+def _cache_put(cache: dict, key: Any, value: Any) -> None:
+    """Bounded cache write (M3): dicts iterate in insertion order, so entries
+    beyond ``CACHE_MAX_ENTRIES`` prune oldest-first."""
+    cache[key] = value
+    overflow = len(cache) - CACHE_MAX_ENTRIES
+    if overflow > 0:
+        for stale_key in list(cache)[:overflow]:
+            del cache[stale_key]
+
+
 class QuixiAdapter(BasePlatformAdapter):
     def __init__(self, config: PlatformConfig):
         super().__init__(config=config, platform=Platform("quixi"))
@@ -116,6 +156,9 @@ class QuixiAdapter(BasePlatformAdapter):
         self._nicks: dict[str, str] = {}
         self._last_channel: dict[str, int] = {}
         self._dedup = MessageDeduplicator()
+        self._housekeeping: set[asyncio.Task] = set()  # fire-and-forget tasks; cancelled on disconnect
+        self._queue_drops = 0
+        self._last_drop_warn = 0.0
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         if mqtt is None:
@@ -126,6 +169,26 @@ class QuixiAdapter(BasePlatformAdapter):
             return False
         settings = QuixiSettings.from_config(self.config)
         self._settings = settings
+        # M1 hardening: MQTT is unauthenticated plaintext — warn off-loopback and
+        # REFUSE allow-all mode there (any sender would be admitted over an untrusted channel).
+        mqtt_loopback = _is_loopback_host(settings.mqtt_host)
+        if not mqtt_loopback:
+            logger.warning(
+                "quixi: MQTT broker %s:%s is NOT loopback — the connection is unauthenticated "
+                "plaintext; treat the broker host as a trust boundary",
+                settings.mqtt_host, settings.mqtt_port)
+            if settings.allow_all:
+                logger.error(
+                    "quixi: refusing to start — QUIXI_ALLOW_ALL_USERS=true with a non-loopback "
+                    "MQTT broker would admit ANY sender over an untrusted plaintext channel")
+                return False
+        # L3 hardening: warn once per connect when Basic auth / queries ride plain http
+        # to a non-loopback host.
+        api_split = urllib.parse.urlsplit(settings.api_url)
+        if api_split.scheme == "http" and not _is_loopback_host(api_split.hostname or ""):
+            logger.warning(
+                "quixi: REST API URL %s is plain http to a non-loopback host — Basic-auth "
+                "credentials and query parameters travel in clear", settings.api_url)
         rest = QuixiRestClient(settings.api_url, settings.api_user, settings.api_password)
         try:
             await rest.status()
@@ -135,7 +198,9 @@ class QuixiAdapter(BasePlatformAdapter):
             return False
         self._rest = rest
         self._loop = asyncio.get_running_loop()
-        self._queue = asyncio.Queue()
+        self._queue = asyncio.Queue(maxsize=INBOUND_QUEUE_MAXSIZE)
+        self._queue_drops = 0
+        self._last_drop_warn = 0.0
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                              client_id="hermes-quixi-" + uuid4().hex[:8])
         client.on_connect = self._on_mqtt_connect
@@ -156,6 +221,9 @@ class QuixiAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
+        for task in list(self._housekeeping):  # no ghost hangup tasks after teardown
+            task.cancel()
+        self._housekeeping.clear()
         for call in list(self._calls.values()):
             try:
                 await self._rest.send_spixi_message(
@@ -199,6 +267,7 @@ class QuixiAdapter(BasePlatformAdapter):
         call = self._calls.get(chat_id)
         if call is None:
             return SendResult(success=False, error="no active Spixi voice call")
+        call.tts_active = True  # §8 Long TTS row: in-progress TTS suppresses the idle watchdog
         try:
             pcm = await decode_audio_file_to_pcm16k(audio_path)
             frames: list[bytes] = call.codec_obj.encode_pcm(pcm) + call.codec_obj.flush()
@@ -227,6 +296,8 @@ class QuixiAdapter(BasePlatformAdapter):
         except Exception as exc:
             logger.exception("quixi: send_voice to %s failed", chat_id)
             return SendResult(success=False, error=str(exc))
+        finally:
+            call.tts_active = False
 
     def _on_mqtt_connect(self, client, userdata, connect_flags, reason_code, properties):
         if reason_code.is_failure:
@@ -236,13 +307,33 @@ class QuixiAdapter(BasePlatformAdapter):
         logger.info("quixi: MQTT subscribed to %d topics", len(TOPICS))
 
     def _on_mqtt_message(self, client, userdata, message):
-        loop, queue = self._loop, self._queue
-        if loop is None or queue is None:
+        loop = self._loop
+        if loop is None:
             return
         try:
-            loop.call_soon_threadsafe(queue.put_nowait, (message.topic, message.payload))
+            # Hand off to the loop thread: the bounded put happens THERE (_enqueue),
+            # so the paho network thread never blocks on a full queue (§2 contract).
+            loop.call_soon_threadsafe(self._enqueue, message.topic, message.payload)
         except RuntimeError:
             pass  # event loop already closed during shutdown
+
+    def _enqueue(self, topic: str, raw) -> None:
+        """Loop-side bounded enqueue (M3): drop-on-full, never raises into the loop,
+        queue-full warnings rate-limited to one per QUEUE_DROP_WARN_INTERVAL_S."""
+        queue = self._queue
+        if queue is None:
+            return
+        try:
+            queue.put_nowait((topic, raw))
+        except asyncio.QueueFull:
+            self._queue_drops += 1
+            now = time.monotonic()
+            if now - self._last_drop_warn >= QUEUE_DROP_WARN_INTERVAL_S:
+                self._last_drop_warn = now
+                logger.warning(
+                    "quixi: inbound queue full (maxsize %d) — dropped MQTT message on topic %s "
+                    "(total drops %d; further warnings rate-limited to one per %gs)",
+                    INBOUND_QUEUE_MAXSIZE, topic, self._queue_drops, QUEUE_DROP_WARN_INTERVAL_S)
 
     async def _mqtt_consumer(self):
         while True:
@@ -296,7 +387,7 @@ class QuixiAdapter(BasePlatformAdapter):
         nick = self._nicks.get(sender, sender)
         source = self.build_source(chat_id=sender, chat_name=nick, chat_type="dm",
                                    user_id=sender, user_name=nick, message_id=msg_id)
-        self._last_channel[sender] = channel
+        _cache_put(self._last_channel, sender, channel)
         await self.handle_message(MessageEvent(
             text=text, message_type=MessageType.TEXT, source=source, message_id=msg_id,
             raw_message=payload, metadata={"channel": channel, "ixian_sender": sender}))
@@ -305,7 +396,7 @@ class QuixiAdapter(BasePlatformAdapter):
         nick = _spixi_payload(payload).get("data")
         sender = normalize_address(payload.get("sender"))
         if isinstance(nick, str) and nick and sender:
-            self._nicks[sender] = nick
+            _cache_put(self._nicks, sender, nick)
 
     async def _on_app_request(self, payload: dict) -> None:
         settings = self._settings
@@ -316,8 +407,29 @@ class QuixiAdapter(BasePlatformAdapter):
         sender = normalize_address(payload.get("sender"))
         if not sender:
             return
+        # M3: global concurrent-call cap — excess requests are rejected with a warning.
+        if len(self._calls) >= MAX_ACTIVE_CALLS:
+            logger.warning("quixi: rejecting call from %s — global cap of %d active calls reached",
+                           sender, MAX_ACTIVE_CALLS)
+            await self._reject_call(sender, session)
+            return
+        # L2: a VoIP session GUID is exactly 16 bytes; wrong length is malformed —
+        # reject + log, and never let an encode/parse ValueError escape this path.
+        if len(session) != SESSION_ID_LEN:
+            logger.warning(
+                "quixi: rejecting AppRequest from %s — session_id is %d bytes, expected %d",
+                sender, len(session), SESSION_ID_LEN)
+            await self._reject_call(sender, session)  # best-effort echo; encode guarded inside
+            return
         codecs = (app.data or b"").decode("utf-8", "replace").split("|")
         nick = self._nicks.get(sender, sender)
+        # L1: empty allowlist with allow-all off — name the env var that fixes it.
+        if (settings is not None and not settings.is_sender_allowed(sender)
+                and not settings.allow_all and not settings.allowed_users):
+            logger.warning(
+                "quixi: rejecting call from %s — the allowlist is EMPTY and allow_all is false; "
+                "set QUIXI_ALLOWED_USERS (comma-separated base58 addresses) to admit callers",
+                sender)
         if (settings is None or not settings.voice_enabled
                 or not settings.is_sender_allowed(sender)
                 or "opus" not in codecs or sender in self._calls):
@@ -341,6 +453,8 @@ class QuixiAdapter(BasePlatformAdapter):
             encode_app_data_message(AppDataMessage(session, b"opus")),
             flags=(True, False, False, False))
         self._calls[sender] = call
+        call.last_inbound = asyncio.get_running_loop().time()  # idle watchdog starts at accept (§3)
+        self._arm_idle_timer(call)
         logger.info("quixi: voice call accepted from %s (%s)", nick, sender)
 
     async def _reject_call(self, peer: str, session: bytes) -> None:
@@ -356,10 +470,21 @@ class QuixiAdapter(BasePlatformAdapter):
         app = parse_app_data_message(_spixi_payload(payload).get("data"))
         sender = normalize_address(payload.get("sender"))
         call = self._calls.get(sender)
-        if (call is None or app is None or app.session_id != call.session_id
-                or call.state != "active"):
+        if call is None or app is None or app.session_id != call.session_id:
             return
-        pcm = call.codec_obj.decode_payload(app.data or b"")
+        # ANY inbound AppData frame for this call resets the idle watchdog (§3: the
+        # timeout is measured from the last inbound frame), even while "thinking".
+        call.last_inbound = asyncio.get_running_loop().time()
+        self._arm_idle_timer(call)
+        if call.state != "active":
+            return  # mic frames during "thinking" are dropped (§7)
+        try:
+            pcm = call.codec_obj.decode_payload(app.data or b"")
+        except CorruptStreamError as exc:
+            # §8 decoder-desync row: bounded skip exhausted -> hang up with type 31.
+            logger.error("quixi: corrupt opus stream from %s (%s) — hanging up", sender, exc)
+            await self._hangup_call(call, reason="corrupt opus stream")
+            return
         if not pcm:
             return
         for utterance in call.vad.feed(pcm):
@@ -387,6 +512,56 @@ class QuixiAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("quixi: failed to process voice utterance from %s", call.peer)
 
+    def _spawn(self, coro) -> asyncio.Task:
+        """Fire-and-forget task kept referenced until done (never GC'd, cancellable at disconnect)."""
+        task = asyncio.get_running_loop().create_task(coro)
+        self._housekeeping.add(task)
+        task.add_done_callback(self._housekeeping.discard)
+        return task
+
+    def _arm_idle_timer(self, call: ActiveCall) -> None:
+        """(Re-)arm the §3 idle watchdog: fires IDLE_CALL_TIMEOUT_S after the last
+        inbound frame (or 'now' when first armed at accept)."""
+        _cancel_idle_timer(call)
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        if call.last_inbound <= 0.0:
+            call.last_inbound = now
+        delay = max(0.0, call.last_inbound + IDLE_CALL_TIMEOUT_S - now)
+        call.idle_handle = loop.call_later(delay, self._idle_timeout, call)
+
+    def _idle_timeout(self, call: ActiveCall) -> None:
+        """Timer callback (§3): state ACTIVE with no inbound AppData for
+        IDLE_CALL_TIMEOUT_S => send appEndSession (31) and go CLOSED."""
+        call.idle_handle = None
+        if call.state == "closed" or self._calls.get(call.peer) is not call:
+            return
+        if call.state != "active" or call.tts_active:
+            # "thinking" is governed by the 180 s safety reset (§3); an in-progress
+            # TTS/send_voice SUPPRESSES the idle timeout (§8 Long TTS row) — recheck
+            # a full window later instead of hanging up mid-stream.
+            loop = asyncio.get_running_loop()
+            call.idle_handle = loop.call_later(IDLE_CALL_TIMEOUT_S, self._idle_timeout, call)
+            return
+        logger.info("quixi: call with %s idle for %.0fs (no inbound media); ending session",
+                    call.peer, IDLE_CALL_TIMEOUT_S)
+        self._spawn(self._hangup_call(call, reason=f"idle {IDLE_CALL_TIMEOUT_S:g}s"))
+
+    async def _hangup_call(self, call: ActiveCall, *, reason: str) -> None:
+        """Best-effort appEndSession (type 31, same flags as the disconnect hangup),
+        then full cleanup: state CLOSED, timers cancelled, removed from _calls."""
+        logger.info("quixi: ending call with %s (%s)", call.peer, reason)
+        if self._rest is not None:
+            try:
+                await self._rest.send_spixi_message(
+                    call.peer, int(SpixiMessageCode.APP_END_SESSION),
+                    encode_app_data_message(AppDataMessage(call.session_id, None)))
+            except Exception as exc:
+                logger.warning("quixi: failed to end session for %s: %s", call.peer, exc)
+        self._close_call(call)
+        if self._calls.get(call.peer) is call:
+            self._calls.pop(call.peer, None)
+
     def _safety_timeout(self, call: ActiveCall) -> None:
         call.safety_handle = None
         if call.state == "thinking":
@@ -412,4 +587,5 @@ class QuixiAdapter(BasePlatformAdapter):
     def _close_call(self, call: ActiveCall) -> None:
         _cancel_thinking(call)
         _cancel_timer(call)
+        _cancel_idle_timer(call)
         call.state = "closed"

@@ -19,6 +19,7 @@ import asyncio
 import io
 import logging
 import math
+import os
 import struct
 import sys
 import wave
@@ -38,6 +39,20 @@ FRAME_PACING_S = 0.02  # 20 ms per frame, real time
 
 class OpusUnavailable(RuntimeError):
     """opuslib or the system libopus is missing at call time."""
+
+
+# §8 decoder-desync row: skip at most N consecutive corrupt frames on one stream,
+# then declare the stream desynced so the caller can hang up (type 31).
+MAX_CONSECUTIVE_CORRUPT_FRAMES = 3
+
+
+class CorruptStreamError(RuntimeError):
+    """Too many consecutive Opus packets failed to decode — the stream is desynced.
+
+    Raised by :meth:`SpixiOpusCodec.decode_payload` (via ``_decode_frame``) once
+    ``MAX_CONSECUTIVE_CORRUPT_FRAMES`` corrupt frames have been seen in a row;
+    the streak resets on any frame that decodes successfully.
+    """
 
 
 def _opus():
@@ -207,6 +222,7 @@ class SpixiOpusCodec:
         self._encoder = None
         self._decoder = None
         self._pending = b""
+        self._corrupt_streak = 0
 
     @property
     def encoder(self):
@@ -246,7 +262,11 @@ class SpixiOpusCodec:
         return [self.encoder.encode(frame, FRAME_SAMPLES)]
 
     def decode_payload(self, payload: bytes) -> bytes:
-        """Decode a Spixi appData payload (concatenated ``<h``-prefixed Opus packets) to s16le PCM."""
+        """Decode a Spixi appData payload (concatenated ``<h``-prefixed Opus packets) to s16le PCM.
+
+        Raises :class:`CorruptStreamError` after ``MAX_CONSECUTIVE_CORRUPT_FRAMES``
+        consecutive frames fail to decode (bounded skip per ARCH-CONTRACT §8).
+        """
         out = bytearray()
         for frame in iter_opus_frames(payload):
             out += self._decode_frame(frame)
@@ -259,8 +279,15 @@ class SpixiOpusCodec:
             except Exception:
                 continue
             if decoded:
+                self._corrupt_streak = 0  # any valid frame resets the desync streak
                 return decoded
-        logger.warning("quixi: skipping corrupt opus frame (%d bytes)", len(frame))
+        self._corrupt_streak += 1
+        logger.warning("quixi: skipping corrupt opus frame (%d bytes, streak %d/%d)",
+                       len(frame), self._corrupt_streak, MAX_CONSECUTIVE_CORRUPT_FRAMES)
+        if self._corrupt_streak >= MAX_CONSECUTIVE_CORRUPT_FRAMES:
+            raise CorruptStreamError(
+                f"{self._corrupt_streak} consecutive corrupt opus frames — stream desynced"
+            )
         return b""
 
 
@@ -268,7 +295,19 @@ async def decode_audio_file_to_pcm16k(path: str) -> bytes:
     """Decode any audio file to 16 kHz mono s16le PCM via an ffmpeg subprocess.
 
     Raises ``RuntimeError`` on a nonzero ffmpeg exit; kills the process on the 60 s timeout.
+
+    L4 hardening: the path is resolved through ``os.path.realpath`` and must come
+    out absolute and option-like-free (no leading ``-``) before it reaches the
+    exec argv — arg-list only, never a shell, so user-controlled strings can
+    never be interpreted as ffmpeg flags.
     """
+    text = str(path or "").strip()
+    if not text:
+        raise RuntimeError("decode_audio_file_to_pcm16k: empty audio path")
+    resolved = os.path.realpath(text)
+    if not os.path.isabs(resolved) or resolved.startswith("-"):
+        raise RuntimeError(
+            f"decode_audio_file_to_pcm16k: an absolute filesystem path is required, got {text!r}")
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg",
         "-nostdin",
@@ -276,7 +315,7 @@ async def decode_audio_file_to_pcm16k(path: str) -> bytes:
         "-loglevel",
         "error",
         "-i",
-        path,
+        resolved,
         "-f",
         "s16le",
         "-acodec",

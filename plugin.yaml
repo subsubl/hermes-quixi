@@ -17,6 +17,10 @@ description: >
   node, never by this plugin. No telemetry, no wallet access, no automatic
   contact accepting; voice calls auto-answer only for explicitly allowed
   senders (QUIXI_ALLOWED_USERS / QUIXI_ALLOW_ALL_USERS).
+  Security note: the MQTT connection to the local broker is unauthenticated
+  plaintext and the broker host is a trust boundary — allow-all mode refuses
+  to start against a non-loopback broker, and plain-http REST to a non-loopback
+  host warns at connect (Basic auth/query would travel in clear).
 author: subsubl
 homepage: https://github.com/subsubl/hermes-quixi
 license: MIT
