@@ -26,6 +26,13 @@ connects through Hermes' happy-eyeballs socket wrapper; inbound events use an em
 (Hermes' native session admission rejects custom metadata keys); successful inbound chats send
 automatic `msgRead` receipts (type 8).
 
+**v0.3.2 (allowlist enforcement for parity events):** inbound parity/notification events
+(reactions, receipts, deletes, typing, avatars, presence, ChatStream, funds notifications)
+are now dropped unless the sender is allowlisted (`QUIXI_ALLOWED_USERS` / allow-all). This
+closes a prompt-injection path where a stranger's reaction text (up to 120 chars) could be read
+by the agent through `quixi_message_events`. The tool also filters stale events from
+non-allowlisted senders at read time, and `quixi_avatar` refuses non-allowlisted addresses.
+
 **v0.3.1 (Spixi mobile push notifications):** QuIXI's pending processor is hardcoded with
 push disabled and never initializes `OfflinePushMessages`, so a closed Spixi app receives no
 OneSignal notification. The plugin now sends an Ixian IPN notification-only wake-up ping
@@ -509,7 +516,7 @@ hermes plugins validate . --install-deps                 # manifest + security s
 hermes plugins doctor .                                  # load check
 ```
 
-Current suite status (2026-12-22): **311 unit/integration tests passed**; mock end-to-end
+Current suite status (2026-12-22): **312 unit/integration tests passed**; mock end-to-end
 harnesses: `scripts/verify_mock_e2e.py` → **22/22** (v0.1 flows, unchanged) and
 `scripts/verify_v02_e2e.py` → **37/37** (streaming TTS decode round trip, live barge-in abort,
 file transfers both directions over real MQTT, parity surface). Exact outputs:

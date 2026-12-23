@@ -15,7 +15,7 @@ record of its own pass.
 
 | Suite | Command | Result (current) |
 |---|---|---|
-| Unit/integration (pytest) | `python -m pytest -q` | **311 passed** in ~14s (exit 0) |
+| Unit/integration (pytest) | `python -m pytest -q` | **312 passed** in ~14s (exit 0) |
 | Mock end-to-end (v0.1 flows) | `python scripts/verify_mock_e2e.py` | **22/22 checks passed** (~7s, exit 0) |
 | Mock end-to-end (v0.2 flows) | `python scripts/verify_v02_e2e.py` | **37/37 checks passed** (~9s, exit 0) |
 | Plugin validation | `hermes plugins validate . --install-deps` | **Validation passed.** — no `private` core-import findings (exit 0) |
@@ -771,3 +771,20 @@ Gates at release: `pytest -q` → **302 passed**; `verify_mock_e2e.py` → **22/
   v0.2 E2E **37/37**.
 - Version `0.3.1` in `plugin.yaml` / `pyproject.toml` / `docs/CATALOG-ENTRY.yaml`;
   release tag `v0.3.1`.
+
+
+## v0.3.2 — Allowlist enforcement on parity/event surface (2026-12-22)
+
+- **Security fix**: `_sender_allowed()` gate added to every inbound parity/notification handler:
+  `_on_reaction`, `_on_receipt`, `_on_delete`, `_on_typing`, `_on_avatar`, `_on_presence`,
+  `_on_leave_confirmed`, `_on_parity_info`, `_on_chat_stream`, `_on_funds`, plus `_on_chat`.
+  Non-allowlisted senders can no longer place reaction text (or any other parity-derived text)
+  into the bounded event log surfaced by `quixi_message_events`.
+- Defense in depth: `_service_list_message_events` filters out any non-allowlisted sender (even
+  legacy entries already in the tracker); `quixi_avatar` refuses non-allowlisted addresses.
+  Outbound `*_out` audit entries remain visible.
+- Regression test `test_non_allowlisted_peer_cannot_inject_parity_events_or_message_events`
+  covers reaction/read/delete/typing/avatar/presence/ChatStream/chat/funds plus stale-entry
+  filtering and allowed-peer normal operation. Suite **312 passed**.
+- Version `0.3.2` in `plugin.yaml` / `pyproject.toml` / `docs/CATALOG-ENTRY.yaml`;
+  release tag `v0.3.2`.

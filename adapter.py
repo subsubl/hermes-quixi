@@ -1021,6 +1021,14 @@ class QuixiAdapter(BasePlatformAdapter):
         return normalize_address(payload_obj.get("sender")) \
             if isinstance(payload_obj, dict) else ""
 
+    def _sender_allowed(self, sender: Any) -> bool:
+        """True only for allowlisted inbound peers (QUIXI_ALLOWED_USERS / allow-all)."""
+        settings = self._settings
+        if settings is None:
+            return False
+        addr = normalize_address(sender)
+        return bool(addr) and settings.is_sender_allowed(addr)
+
     def _parity_model(self, payload_obj: Any) -> Any:
         return _spixi_payload(payload_obj).get("data")
 
@@ -1029,6 +1037,9 @@ class QuixiAdapter(BasePlatformAdapter):
         (IsStream=false) emit ONE assembled TEXT MessageEvent (dedup-guarded)."""
         info = parse_chat_stream(self._parity_model(payload_obj))
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            logger.debug("quixi: dropping ChatStream from non-allowlisted sender %s", sender or "?")
+            return
         if info is None:
             logger.warning("quixi: unparsable ChatStream payload from %s ignored", sender)
             return
@@ -1055,6 +1066,8 @@ class QuixiAdapter(BasePlatformAdapter):
         kind = "read" if topic == "MsgRead" else "received"
         mid = parse_message_id(self._parity_model(payload_obj))
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            return
         self._parity.note_receipt(sender, kind, mid)
         logger.debug("quixi: %s receipt for msg %s from %s", kind,
                      mid.hex()[:16] if mid else "?", sender)
@@ -1062,6 +1075,9 @@ class QuixiAdapter(BasePlatformAdapter):
     def _on_reaction(self, payload_obj: Any) -> None:
         info = parse_reaction(self._parity_model(payload_obj))
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            logger.debug("quixi: dropping reaction from non-allowlisted sender %s", sender or "?")
+            return
         if info is None:
             logger.warning("quixi: unparsable MsgReaction payload from %s ignored", sender)
             return
@@ -1072,6 +1088,8 @@ class QuixiAdapter(BasePlatformAdapter):
     def _on_delete(self, payload_obj: Any) -> None:
         mid = parse_message_id(self._parity_model(payload_obj))
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            return
         self._parity.note_delete(sender, mid)
         logger.debug("quixi: msg delete observed from %s (id %s)", sender,
                      mid.hex()[:16] if mid else "?")
@@ -1079,11 +1097,16 @@ class QuixiAdapter(BasePlatformAdapter):
     def _on_typing(self, payload_obj: Any) -> None:
         """MsgTyping (35): timestamp bookkeeping ONLY — data is null/0x00 'typing ping'
         (matrix §2.1); never a MessageEvent."""
-        self._parity.note_typing(self._sender_of(payload_obj))
+        sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            return
+        self._parity.note_typing(sender)
 
     def _on_avatar(self, payload_obj: Any) -> None:
         raw = parse_avatar_bytes(self._parity_model(payload_obj))
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            return
         info = self._parity.save_avatar(sender, raw)
         if info is not None:
             logger.info("quixi: avatar cached for %s (%s, %s B)", sender, info["ext"],
@@ -1091,11 +1114,15 @@ class QuixiAdapter(BasePlatformAdapter):
 
     def _on_presence(self, payload_obj: Any) -> None:
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            return
         info = self._parity.on_presence(sender, self._parity_model(payload_obj))
         logger.debug("quixi: presence update from %s (online=%s)", sender, info.get("online"))
 
     def _on_leave_confirmed(self, payload_obj: Any) -> None:
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            return
         self._parity.on_leave_confirmed(sender)
         self._nicks.pop(sender, None)  # peer gone confirmed: drop cached identity too
         logger.info("quixi: leave-confirmed from %s — per-peer caches cleared", sender)
@@ -1103,6 +1130,8 @@ class QuixiAdapter(BasePlatformAdapter):
     def _on_parity_info(self, topic: str, payload_obj: Any) -> None:
         """AppRequestError / AcceptAddBot: informational log + bounded cache entry."""
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            return
         detail = str(_spixi_payload(payload_obj) or payload_obj)[:200]
         logger.info("quixi: %s from %s (informational) — %s", topic, sender, detail)
         self._parity.record(topic.lower(), sender=sender, detail=detail)
@@ -1111,6 +1140,10 @@ class QuixiAdapter(BasePlatformAdapter):
         """Funds/transaction topics: NEUTRAL notification-only TEXT events (§2.5 hard
         invariant — display only; nothing here can pay/sign/broadcast)."""
         sender = self._sender_of(payload_obj)
+        if not self._sender_allowed(sender):
+            logger.debug("quixi: dropping funds topic %s from non-allowlisted sender %s",
+                         topic, sender or "?")
+            return
         nick = self._nicks.get(sender, sender)
         model = self._parity_model(payload_obj)
         if topic in ("RequestFunds", "SentFunds") and isinstance(model, str):
@@ -1252,6 +1285,8 @@ class QuixiAdapter(BasePlatformAdapter):
         """``quixi_avatar``: locally-cached avatar info for a peer (peers publish
         avatars over MQTT; there is no REST fetch endpoint — matrix gap analysis)."""
         info = self._parity.avatar_info(address) if address else None
+        if info is not None and not self._sender_allowed(address):
+            info = None
         if info is None:
             return {"success": False,
                     "error": f"no cached avatar for {normalize_address(address) or address!r} "
@@ -1268,6 +1303,17 @@ class QuixiAdapter(BasePlatformAdapter):
         except (TypeError, ValueError):
             want = 20
         events = self._parity.list_events(target or None, max(1, min(200, want)))
+        # Defense in depth: never surface parity events from non-allowlisted senders
+        # (reaction/typing/funds text would otherwise be an allowlist-bypass prompt-
+        # injection channel into quixi_message_events). Our own *_out audit entries
+        # remain visible.
+        events = [
+            e for e in events
+            if str(e.get("kind", "")).endswith("_out")
+            or self._sender_allowed(e.get("sender"))
+        ]
+        if target and not self._sender_allowed(target):
+            events = []
         return {"success": True, "events": events, "count": len(events),
                 "log_max": getattr(self._parity, "max_events", None)}
 
@@ -1405,7 +1451,7 @@ class QuixiAdapter(BasePlatformAdapter):
         if not isinstance(text, str):
             return
         sender = normalize_address(payload.get("sender"))
-        if not sender:
+        if not sender or not self._sender_allowed(sender):
             return
         raw_id = payload.get("id")
         msg_id = str(raw_id) if raw_id is not None else None

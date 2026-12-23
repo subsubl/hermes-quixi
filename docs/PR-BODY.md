@@ -1,4 +1,4 @@
-# PR: plugin-catalog: add quixi v0.3.1 (Spixi/Ixian chat + voice + files via QuIXI)
+# PR: plugin-catalog: add quixi v0.3.2 (Spixi/Ixian chat + voice + files via QuIXI)
 
 ## What this PR does
 
@@ -29,8 +29,8 @@ QuIXI node:
   `quixi_react`, `quixi_delete_message`, `quixi_send_typing`, `quixi_mark_read`,
   `quixi_send_chat_stream`, `quixi_avatar`, `quixi_message_events`.
 
-Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `7b612e42c92db16ee05ac2a8517c8d28320e84e9`,
-version 0.3.1, release tag `v0.3.1`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
+Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `PIN_SHA_PLACEHOLDER`,
+version 0.3.2, release tag `v0.3.2`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
 built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Hermes surfaces used
@@ -83,7 +83,7 @@ built entirely on public Hermes surfaces — no core changes, no overrides.
 
 ## Verification
 
-Results below were re-run on 2026-12-22 against the v0.3.1 checkout (v0.1 hardening slices +
+Results below were re-run on 2026-12-22 against the v0.3.2 checkout (v0.1 hardening slices +
 v0.2 features; 0.2.1 live-gateway fixes + 0.2.2 Spixi packet-size/JSON-RPC POST fix + 0.2.3
 voice-call envelope/keepalive/auto-TTS/streaming-resampler/pacing fixes + 0.2.4 pre-rendered
 call greeting + 0.3.0 outgoing quixi_call, pre-rendered callback messages, continuous comfort noise and sustained-speech barge-in). Test fixtures and the mock
@@ -115,7 +115,7 @@ bidirectional file transfer, Spixi parity surface) added 115 more tests on top.
       then restart Hermes); with the plugin's deps present in the runtime it prints **OK**.
       Not an unconditional OK on a bare checkout — though manifest/discovery/import/
       registration health is unaffected either way.
-- [x] `python -m pytest -q` → **311 passed** (exit 0; re-run 2026-12-22) without a live
+- [x] `python -m pytest -q` → **312 passed** (exit 0; re-run 2026-12-22) without a live
       QuIXI/broker: protocol/codec/VAD/resampler units, adapter tests with mocked REST and
       injected MQTT events (allowlist accept/reject, VOICE event mapping, Opus framing, VAD),
       the 66-test hardening suite (Talos G1/G2 + Teto M1–M3/L1–L6), the 17-test B2
@@ -153,5 +153,5 @@ integration repo, not owned by the QuIXI/Ixian vendor (ixian-platform), so we do
 - Entry fields match `plugin-catalog/README.md` schema; `capabilities:` matches what the
   pinned code registers exactly (19 tools, no hooks/middleware/env requirements — all config is
   optional with safe loopback defaults).
-- `sha` points at the v0.3.1 IPN-push release commit
-  `7b612e42c92db16ee05ac2a8517c8d28320e84e9`; future updates are SHA-bump PRs.
+- `sha` points at the v0.3.2 allowlist-hardening release commit
+  `PIN_SHA_PLACEHOLDER`; future updates are SHA-bump PRs.
