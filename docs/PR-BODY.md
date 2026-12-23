@@ -29,7 +29,7 @@ QuIXI node:
   `quixi_react`, `quixi_delete_message`, `quixi_send_typing`, `quixi_mark_read`,
   `quixi_send_chat_stream`, `quixi_avatar`, `quixi_message_events`.
 
-Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `PIN_SHA_PLACEHOLDER`,
+Repo: https://github.com/subsubl/hermes-quixi (pinned at SHA `50b017aca7a729ffdfdec89aa0fb95d2ffe64976`,
 version 0.3.2, release tag `v0.3.2`). The plugin is a standalone platform adapter (`kind: platform`) plus a toolset,
 built entirely on public Hermes surfaces — no core changes, no overrides.
 
@@ -154,4 +154,4 @@ integration repo, not owned by the QuIXI/Ixian vendor (ixian-platform), so we do
   pinned code registers exactly (19 tools, no hooks/middleware/env requirements — all config is
   optional with safe loopback defaults).
 - `sha` points at the v0.3.2 allowlist-hardening release commit
-  `PIN_SHA_PLACEHOLDER`; future updates are SHA-bump PRs.
+  `50b017aca7a729ffdfdec89aa0fb95d2ffe64976`; future updates are SHA-bump PRs.
