@@ -176,6 +176,10 @@ optional_env:
     description: "Size bound of the Spixi-parity event log behind quixi_message_events (receipts/reactions/typing/presence/funds notices; default 200; clamp 10..10000)."
     prompt: "Parity event-log size (default 200)"
     password: false
+  - name: QUIXI_AGENT_TAG
+    description: "Tell Spixi that this contact is an agent (default true; only allowed senders get the answer)."
+    prompt: "Tell Spixi that this contact is an agent? (true/false)"
+    password: false
   - name: QUIXI_VOICE_MIN_SPEECH_MS
     description: "Minimum voiced speech duration in ms for an utterance; shorter blips are discarded (default 300)."
     prompt: "Minimum speech duration in ms (default 300)"
