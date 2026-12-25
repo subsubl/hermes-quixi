@@ -56,6 +56,8 @@ class SpixiMessageCode(IntEnum):
     LEAVE_CONFIRMED = 38
     REQUEST_ADD2 = 40
     ACCEPT_ADD2 = 41
+    GET_APP_PROTOCOLS = 43
+    APP_PROTOCOLS = 44
     TRANSACTION_SEND_REQUEST = 46
     TRANSACTION_SEND = 48
     TRANSACTION_REQUEST = 49
@@ -237,12 +239,25 @@ SPIXI_FLAGS: dict[int, tuple[bool, bool, bool, bool]] = {
     int(SpixiMessageCode.APP_REQUEST_REJECT): (True, True, True, False),
     int(SpixiMessageCode.APP_DATA): (False, False, False, True),
     int(SpixiMessageCode.APP_END_SESSION): (True, True, False, False),
+    int(SpixiMessageCode.APP_PROTOCOLS): (True, False, False, False),
 }
 
 
 def bool_param(value: bool) -> str:
     """QuIXI parses booleans with ``bool.Parse((string)param)`` — exactly "true"/"false"."""
     return "true" if value else "false"
+
+
+def pack_app_protocols(protocol_ids: list[str]) -> bytes:
+    """``appProtocols`` (type 44) wire form: id count, then length + UTF-8 bytes per id.
+
+    Count and lengths are IxiVarInts, which are one plain byte below 0xF8; longer
+    values and empty ids (read back as null) are refused.
+    """
+    raw_ids = [protocol_id.encode("utf-8") for protocol_id in protocol_ids]
+    if len(raw_ids) >= 0xF8 or any(not 0 < len(raw) < 0xF8 for raw in raw_ids):
+        raise ValueError("protocol ids must be 1..247 bytes each, at most 247 ids")
+    return bytes([len(raw_ids)]) + b"".join(bytes([len(raw)]) + raw for raw in raw_ids)
 
 
 # --------------------------------------------------------------------------- File transfer

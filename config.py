@@ -16,6 +16,7 @@ v0.2 file-transfer rows: ``QUIXI_FILES_DIR`` (default <hermes home>/quixi-files)
 ``QUIXI_FILE_TRANSFER_TIMEOUT_S=1800``, ``QUIXI_FILE_STALL_TIMEOUT_S=60``,
 ``QUIXI_MAX_ACTIVE_TRANSFERS=4``, ``QUIXI_SPIXI_EVENTS_MAX=200`` (clamp 10..10000;
 size of the parity event log behind ``quixi_message_events``).
+``QUIXI_AGENT_TAG=true`` tells Spixi that this contact is an agent.
 
 Resolution uses the public ``extra_or_secret`` helper: profile ``config.extra`` keys and the
 ``QUIXI_*`` env vars feed one value per key, with guarded bool/int parsing.
@@ -93,6 +94,8 @@ DEFAULT_MAX_ACTIVE_TRANSFERS = 4  # per-direction registry cap (PLAN D.2.6 / D.3
 # presence/funds notifications surfaced by quixi_message_events (M2-row parsing).
 DEFAULT_SPIXI_EVENTS_MAX = 200
 SPIXI_EVENTS_MAX_MIN, SPIXI_EVENTS_MAX_MAX = 10, 10000
+
+DEFAULT_AGENT_TAG = True  # answer Spixi's GetAppProtocols question with spixi.agent.1
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
@@ -186,6 +189,7 @@ class QuixiSettings:
     file_stall_timeout_s: int = DEFAULT_FILE_STALL_TIMEOUT_S
     max_active_transfers: int = DEFAULT_MAX_ACTIVE_TRANSFERS
     spixi_events_max: int = DEFAULT_SPIXI_EVENTS_MAX
+    agent_tag: bool = DEFAULT_AGENT_TAG
     home_channel: str = ""
 
     @classmethod
@@ -334,6 +338,9 @@ class QuixiSettings:
             DEFAULT_SPIXI_EVENTS_MAX, SPIXI_EVENTS_MAX_MIN, SPIXI_EVENTS_MAX_MAX,
             "spixi_events_max",
         )
+        agent_tag = as_bool(
+            read("agent_tag", "QUIXI_AGENT_TAG", DEFAULT_AGENT_TAG), DEFAULT_AGENT_TAG,
+        )
         home_channel = str(read("home_channel", "QUIXI_HOME_CHANNEL", "") or "").strip()
         return cls(
             api_url=api_url,
@@ -367,6 +374,7 @@ class QuixiSettings:
             file_stall_timeout_s=file_stall_timeout_s,
             max_active_transfers=max_active_transfers,
             spixi_events_max=spixi_events_max,
+            agent_tag=agent_tag,
             home_channel=home_channel,
         )
 

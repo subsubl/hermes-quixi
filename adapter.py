@@ -65,6 +65,7 @@ encode_app_data_message, normalize_address = (
     _protocol.encode_app_data_message, _protocol.normalize_address)
 parse_app_data_message = _protocol.parse_app_data_message
 pack_reaction = _protocol.pack_reaction
+pack_app_protocols = _protocol.pack_app_protocols
 parse_chat_stream = _protocol.parse_chat_stream
 parse_reaction = _protocol.parse_reaction
 parse_message_id = _protocol.parse_message_id
@@ -107,7 +108,8 @@ TOPICS = ("Chat", "AppRequest", "AppData", "AppRequestAccept", "AppRequestReject
           "ChatStream", "MsgRead", "MsgReceived", "MsgTyping", "MsgReaction", "MsgDelete",
           "Avatar", "LeaveConfirmed", "AppRequestError", "AcceptAddBot",
           "RequestFunds", "SentFunds", "RequestFundsResponse",
-          "TransactionRequest", "TransactionSendRequest", "TransactionSendResponse")
+          "TransactionRequest", "TransactionSendRequest", "TransactionSendResponse",
+          "GetAppProtocols")
 THINKING_SAFETY_S = 180.0
 # Verification finding 1: after an utterance dispatch COMPLETES, the call must return
 # to 'active' promptly instead of staying stuck in 'thinking' until the reply path or
@@ -133,6 +135,8 @@ MAX_ACTIVE_CALLS = 4  # M3: global concurrent-call cap; excess AppRequests get t
 INBOUND_QUEUE_MAXSIZE = 1000  # M3: bounded MQTT->loop queue; drop-on-full, never blocks paho/loop
 QUEUE_DROP_WARN_INTERVAL_S = 60.0  # M3: rate limit for inbound queue-full warnings
 CACHE_MAX_ENTRIES = 1000  # M3: _nicks / _last_channel cap (insertion-order prune, oldest first)
+AGENT_PROTOCOL_ID = "spixi.agent.1"  # appProtocols id that tells Spixi "I am an agent"
+AGENT_TAG_INTERVAL_S = 60.0  # at most one appProtocols answer per sender in this window
 SESSION_ID_LEN = 16  # L2: Spixi VoIP session GUID size; wrong-length sessions are rejected
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})  # M1/L3 trust-boundary checks
 
@@ -229,6 +233,7 @@ class QuixiAdapter(BasePlatformAdapter):
         self._calls: dict[str, ActiveCall] = {}
         self._nicks: dict[str, str] = {}
         self._last_channel: dict[str, int] = {}
+        self._agent_tag_sent: dict[str, float] = {}  # sender -> monotonic time of the last answer
         self._dedup = MessageDeduplicator()
         self._housekeeping: set[asyncio.Task] = set()  # fire-and-forget tasks; cancelled on disconnect
         self._queue_drops = 0
@@ -1136,6 +1141,28 @@ class QuixiAdapter(BasePlatformAdapter):
         logger.info("quixi: %s from %s (informational) — %s", topic, sender, detail)
         self._parity.record(topic.lower(), sender=sender, detail=detail)
 
+    async def _on_get_app_protocols(self, payload_obj: Any) -> None:
+        """GetAppProtocols (43): tell an allowlisted peer's Spixi that this contact is an
+        agent (type 44). Never a MessageEvent; log lines above debug carry no address."""
+        sender = self._sender_of(payload_obj)
+        if self._rest is None or not self._sender_allowed(sender) \
+                or not self._settings.agent_tag:
+            return
+        now = time.monotonic()
+        last = self._agent_tag_sent.pop(sender, None)
+        if last is not None and now - last < AGENT_TAG_INTERVAL_S:
+            _cache_put(self._agent_tag_sent, sender, last)
+            return
+        # Claimed before the send: a timed-out request may still have gone out.
+        _cache_put(self._agent_tag_sent, sender, now)
+        try:
+            await self._rest.send_spixi_message(
+                sender, int(SpixiMessageCode.APP_PROTOCOLS),
+                pack_app_protocols([AGENT_PROTOCOL_ID]))
+        except Exception as exc:
+            logger.warning("quixi: agent tag answer failed (%s)", type(exc).__name__)
+            logger.debug("quixi: agent tag answer to %s failed: %s", sender, exc)
+
     async def _on_funds(self, topic: str, payload_obj: Any) -> None:
         """Funds/transaction topics: NEUTRAL notification-only TEXT events (§2.5 hard
         invariant — display only; nothing here can pay/sign/broadcast)."""
@@ -1436,6 +1463,8 @@ class QuixiAdapter(BasePlatformAdapter):
                 self._on_leave_confirmed(payload_obj)
             elif topic in ("AppRequestError", "AcceptAddBot"):
                 self._on_parity_info(topic, payload_obj)
+            elif topic == "GetAppProtocols":
+                await self._on_get_app_protocols(payload_obj)
             elif topic in FUNDS_TOPICS:
                 # NOTIFICATION ONLY (matrix §2.5 hard rule): TEXT events, never signed,
                 # never broadcast, no funds-send capability anywhere in this plugin.

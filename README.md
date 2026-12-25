@@ -172,6 +172,7 @@ the profile's `config.extra` key is the fallback; otherwise the default below ap
 | `QUIXI_FILE_STALL_TIMEOUT_S` | `60` | Seconds without progress before an inbound transfer re-requests the stalled packet; max 5 retries (clamped 5–3600). |
 | `QUIXI_MAX_ACTIVE_TRANSFERS` | `4` | Concurrent tracked transfers per direction before new ones are declined (clamped 1–64). |
 | `QUIXI_SPIXI_EVENTS_MAX` | `200` | Size bound of the Spixi-parity event log behind `quixi_message_events` (clamped 10–10000). |
+| `QUIXI_AGENT_TAG` | `true` | Tell Spixi that this contact is an agent: when the Spixi of an allowed sender asks which app protocols this contact speaks, answer `spixi.agent.1` (at most once per 60 s). `false` = no answer. |
 | `QUIXI_HOME_CHANNEL` | *(empty)* | Default contact (base58 address) for unsolicited/cron delivery. |
 
 Out-of-range values for the clamped numeric settings fall back to their documented defaults
